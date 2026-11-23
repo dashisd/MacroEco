@@ -2,9 +2,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   buildDerived,
-  parseBinanceKlines,
-  parseCboeCsv,
+  normalizeDate,
+  parseCloseCsv,
   parseFredCsv,
+  parseOhlcCsv,
+  parseOkxCandles,
 } from '../scripts/sync/http.mjs'
 
 test('parseFredCsv skips missing (.) values', () => {
@@ -15,28 +17,49 @@ test('parseFredCsv skips missing (.) values', () => {
   assert.deepEqual(rows[1], { date: '2026-11-20', value: 4.92 })
 })
 
-test('parseCboeCsv maps Date/OPEN/HIGH/LOW/CLOSE', () => {
-  const csv = 'Date,OPEN,HIGH,LOW,CLOSE\n11/20/2026,20.1,22.0,19.5,21.4\n'
-  const rows = parseCboeCsv(csv)
-  assert.equal(rows.length, 1)
-  assert.deepEqual(rows[0], { date: '11/20/2026', open: 20.1, high: 22, low: 19.5, close: 21.4 })
+test('normalizeDate converts MM/DD/YYYY to ISO', () => {
+  assert.equal(normalizeDate('11/20/2026'), '2026-11-20')
+  assert.equal(normalizeDate('2026-11-20'), '2026-11-20')
 })
 
-test('parseBinanceKlines maps OHLCV and ms timestamp', () => {
-  const ts = Date.parse('2026-11-20T00:00:00Z')
-  const klines = [[ts, '100', '105', '99', '104', '1234.5']]
-  const rows = parseBinanceKlines(klines)
+test('parseOhlcCsv maps Date/OPEN/HIGH/LOW/CLOSE', () => {
+  const csv = 'Date,OPEN,HIGH,LOW,CLOSE\n11/20/2026,20.1,22.0,19.5,21.4\n'
+  const rows = parseOhlcCsv(csv)
   assert.equal(rows.length, 1)
+  assert.deepEqual(rows[0], { date: '2026-11-20', open: 20.1, high: 22, low: 19.5, close: 21.4 })
+})
+
+test('parseCloseCsv maps DATE,VALUE', () => {
+  const csv = 'DATE,VIXEQ\n06/19/2014,20.78\n06/20/2014,20.44\n'
+  const rows = parseCloseCsv(csv)
+  assert.deepEqual(rows, [
+    { date: '2014-06-19', value: 20.78 },
+    { date: '2014-06-20', value: 20.44 },
+  ])
+})
+
+test('parseOkxCandles maps OHLCV and reverses to ascending', () => {
+  const d1 = Date.parse('2026-11-20T00:00:00Z')
+  const d2 = Date.parse('2026-11-21T00:00:00Z')
+  const json = {
+    data: [
+      [d2, '110', '115', '109', '114', '9'],
+      [d1, '100', '105', '99', '104', '8'],
+    ],
+  }
+  const rows = parseOkxCandles(json)
+  assert.equal(rows.length, 2)
   assert.equal(rows[0].date, '2026-11-20')
   assert.equal(rows[0].close, 104)
-  assert.equal(rows[0].volume, 1234.5)
+  assert.equal(rows[1].date, '2026-11-21')
+  assert.equal(rows[1].close, 114)
 })
 
 test('buildDerived computes t10y2y and vixeq_vix_ratio', () => {
   const dgs10 = [{ date: '2026-11-20', value: 4.912 }]
   const dgs2 = [{ date: '2026-11-20', value: 4.5 }]
   const vix = [{ date: '2026-11-20', close: 30 }]
-  const vixeq = [{ date: '2026-11-20', close: 24 }]
+  const vixeq = [{ date: '2026-11-20', value: 24 }]
   const out = buildDerived({ dgs10, dgs2, vix, vixeq })
   assert.deepEqual(out.t10y2y, [{ date: '2026-11-20', value: 0.412 }])
   assert.deepEqual(out.vixeq_vix_ratio, [{ date: '2026-11-20', value: 0.8 }])

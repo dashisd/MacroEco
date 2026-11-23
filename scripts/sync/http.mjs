@@ -1,15 +1,18 @@
 /**
- * HTTP sync for non-FUTU daily series (FRED + Cboe + Binance), upserting into
+ * HTTP sync for non-FUTU daily series (FRED + Cboe + OKX), upserting into
  * public.series_1y and public.series_ohlc via the service-role key.
  *
  *   node scripts/sync/http.mjs [--dry-run] [--full]
  *
  * Reads SUPABASE_URL (or VITE_SUPABASE_URL) + SUPABASE_SERVICE_ROLE_KEY from
  * the environment / .env. FRED uses the public fredgraph.csv endpoint (no API
- * key); Cboe uses the public daily-history CSVs; BTC uses the public Binance
- * klines endpoint. Derived series are computed in-script:
- *   t10y2y = DGS10 - DGS2
- *   vixeq_vix_ratio = VIXEQ / VIX
+ * key); Cboe uses the public daily-history CSVs; BTC uses the OKX public
+ * candles endpoint (Binance/Kraken are geo-blocked from some networks).
+ * Derived series are computed in-script:
+ *   t10y2y = FRED DGS10 - FRED DGS2
+ *   vixeq_vix_ratio = Cboe VIXEQ / Cboe VIX
+ * Commodities (gold/wti/brent) are not here: they are sourced from FUTU
+ * futures (US.GCmain / US.CLmain / US.BZmain) by the scheduled automation.
  */
 import { createClient } from '@supabase/supabase-js'
 import { existsSync, readFileSync } from 'node:fs'
@@ -28,15 +31,12 @@ const FRED = [
   ['T5YIE', 't5yie'],
   ['BAMLH0A0HYM2', 'hy_oas'],
   ['BAMLC0A0CM', 'ig_oas'],
-  ['DCOILWTICO', 'wti'],
-  ['DCOILBRENTEU', 'brent'],
-  ['GOLDAMGBD228NLBM', 'gold_comex'],
 ]
 
-// Cboe daily history file -> dashboard indicator_id. vix is fetched for the ratio.
-const CBOE = [
-  ['VIX_History.csv', 'vix_cboe'],
-  ['VIXEQ_History.csv', 'vixeq'],
+// Cboe daily history file -> dashboard indicator_id.
+const CBOE_OHLC = [['VIX_History.csv', 'vix_cboe']] // Date,OPEN,HIGH,LOW,CLOSE
+const CBOE_CLOSE = [
+  ['VIXEQ_History.csv', 'vixeq'], // DATE,VALUE
   ['SKEW_History.csv', 'skew'],
   ['DSPX_History.csv', 'dspx'],
 ]
@@ -59,6 +59,12 @@ export function loadEnvFile(dir = '.') {
   }
 }
 
+export function normalizeDate(d) {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(d).trim())
+  if (m) return `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`
+  return String(d).trim()
+}
+
 export function parseFredCsv(text) {
   const lines = String(text).trim().split(/\r?\n/)
   if (lines.length < 2) return []
@@ -79,7 +85,7 @@ export function parseFredCsv(text) {
   return rows
 }
 
-export function parseCboeCsv(text) {
+export function parseOhlcCsv(text) {
   const lines = String(text).trim().split(/\r?\n/)
   if (lines.length < 2) return []
   const header = lines[0].split(',').map((h) => h.trim().toUpperCase())
@@ -93,7 +99,7 @@ export function parseCboeCsv(text) {
   const rows = []
   for (const line of lines.slice(1)) {
     const cols = line.split(',').map((c) => c.trim())
-    const date = cols[di]
+    const date = normalizeDate(cols[di])
     const close = Number(cols[ci])
     if (!date || !Number.isFinite(close)) continue
     const num = (i) => (i >= 0 && cols[i] !== '' ? Number(cols[i]) : null)
@@ -102,37 +108,53 @@ export function parseCboeCsv(text) {
   return rows
 }
 
-export function parseBinanceKlines(json) {
-  if (!Array.isArray(json)) return []
-  return json
-    .filter((k) => Array.isArray(k) && k.length >= 6)
+export function parseCloseCsv(text) {
+  const lines = String(text).trim().split(/\r?\n/)
+  if (lines.length < 2) return []
+  const header = lines[0].split(',').map((h) => h.trim().toUpperCase())
+  const di = header.findIndex((h) => /DATE/.test(h))
+  const vi = di === 0 ? 1 : header.findIndex((h, i) => i !== di && h)
+  if (di < 0 || vi < 0) return []
+  const rows = []
+  for (const line of lines.slice(1)) {
+    const cols = line.split(',').map((c) => c.trim())
+    const date = normalizeDate(cols[di])
+    const value = Number(cols[vi])
+    if (!date || !Number.isFinite(value)) continue
+    rows.push({ date, value })
+  }
+  return rows
+}
+
+export function parseOkxCandles(json) {
+  const data = json?.data
+  if (!Array.isArray(data)) return []
+  return data
+    .filter((k) => Array.isArray(k) && k.length >= 5)
     .map((k) => ({
-      date: new Date(k[0]).toISOString().slice(0, 10),
+      date: new Date(Number(k[0])).toISOString().slice(0, 10),
       open: Number(k[1]),
       high: Number(k[2]),
       low: Number(k[3]),
       close: Number(k[4]),
-      volume: Number(k[5]),
+      volume: Number(k[5] ?? 0),
     }))
     .filter((r) => Number.isFinite(r.close))
-}
-
-function byDate(rows) {
-  return new Map(rows.map((r) => [r.date, r]))
+    .reverse()
 }
 
 export function buildDerived({ dgs10, dgs2, vix, vixeq }) {
   const t10y2y = []
-  const d2 = byDate(dgs2)
+  const d2 = new Map(dgs2.map((r) => [r.date, r.value]))
   for (const row of dgs10) {
     const leg = d2.get(row.date)
-    if (leg) t10y2y.push({ date: row.date, value: Number((row.value - leg.value).toFixed(6)) })
+    if (leg != null) t10y2y.push({ date: row.date, value: Number((row.value - leg).toFixed(6)) })
   }
   const ratio = []
-  const v = byDate(vix)
+  const v = new Map(vix.map((r) => [r.date, r.close]))
   for (const row of vixeq) {
-    const leg = v.get(row.date)
-    if (leg && leg.close !== 0) ratio.push({ date: row.date, value: Number((row.close / leg.close).toFixed(6)) })
+    const c = v.get(row.date)
+    if (c) ratio.push({ date: row.date, value: Number((row.value / c).toFixed(6)) })
   }
   return { t10y2y, vixeq_vix_ratio: ratio }
 }
@@ -190,32 +212,44 @@ async function main() {
     }
   }
 
-  const cboeRows = new Map()
-  for (const [file, indicatorId] of CBOE) {
+  const ohlc = new Map()
+  for (const [file, indicatorId] of CBOE_OHLC) {
     try {
       const text = await fetchText(`https://cdn.cboe.com/api/global/us_indices/daily_prices/${file}`)
-      cboeRows.set(indicatorId, parseCboeCsv(text))
-      console.log(`cboe ${file} -> ${indicatorId} ${cboeRows.get(indicatorId).length} rows`)
+      ohlc.set(indicatorId, parseOhlcCsv(text))
+      console.log(`cboe ${file} -> ${indicatorId} ${ohlc.get(indicatorId).length} rows`)
     } catch (err) {
       console.warn(`cboe ${file} failed: ${err instanceof Error ? err.message : err}`)
-      cboeRows.set(indicatorId, [])
+      ohlc.set(indicatorId, [])
+    }
+  }
+
+  const close = new Map()
+  for (const [file, indicatorId] of CBOE_CLOSE) {
+    try {
+      const text = await fetchText(`https://cdn.cboe.com/api/global/us_indices/daily_prices/${file}`)
+      close.set(indicatorId, parseCloseCsv(text))
+      console.log(`cboe ${file} -> ${indicatorId} ${close.get(indicatorId).length} rows`)
+    } catch (err) {
+      console.warn(`cboe ${file} failed: ${err instanceof Error ? err.message : err}`)
+      close.set(indicatorId, [])
     }
   }
 
   let btcRows = []
   try {
-    const json = await fetchJson('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000')
-    btcRows = parseBinanceKlines(json)
-    console.log(`binance BTCUSDT ${btcRows.length} rows`)
+    const json = await fetchJson('https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1D&limit=300')
+    btcRows = parseOkxCandles(json)
+    console.log(`okx BTC-USDT ${btcRows.length} rows`)
   } catch (err) {
-    console.warn(`binance BTCUSDT failed: ${err instanceof Error ? err.message : err}`)
+    console.warn(`okx BTC-USDT failed: ${err instanceof Error ? err.message : err}`)
   }
 
   const derived = buildDerived({
     dgs10: fredRows.get('dgs10_fred') ?? [],
     dgs2: fredRows.get('dgs2') ?? [],
-    vix: cboeRows.get('vix_cboe') ?? [],
-    vixeq: cboeRows.get('vixeq') ?? [],
+    vix: ohlc.get('vix_cboe') ?? [],
+    vixeq: close.get('vixeq') ?? [],
   })
 
   const series1y = [
@@ -225,39 +259,24 @@ async function main() {
     ...series1yRows('t5yie', fredRows.get('t5yie') ?? []),
     ...series1yRows('hy_oas', fredRows.get('hy_oas') ?? []),
     ...series1yRows('ig_oas', fredRows.get('ig_oas') ?? []),
-    ...series1yRows('wti', fredRows.get('wti') ?? []),
-    ...series1yRows('brent', fredRows.get('brent') ?? []),
-    ...series1yRows('gold_comex', fredRows.get('gold_comex') ?? []),
-    ...series1yRows('vixeq', cboeRows.get('vixeq') ?? []),
-    ...series1yRows('skew', cboeRows.get('skew') ?? []),
-    ...series1yRows('dspx', cboeRows.get('dspx') ?? []),
-    ...series1yRows('btc', btcRows),
+    ...series1yRows('vixeq', close.get('vixeq') ?? []),
+    ...series1yRows('skew', close.get('skew') ?? []),
+    ...series1yRows('dspx', close.get('dspx') ?? []),
+    ...series1yRows('btc', btcRows.map((r) => ({ date: r.date, value: r.close }))),
     ...series1yRows('t10y2y', derived.t10y2y),
     ...series1yRows('vixeq_vix_ratio', derived.vixeq_vix_ratio),
   ]
 
-  const seriesOhlc = [
-    ...seriesOhlcRows('dgs2', fredRows.get('dgs2') ?? []),
-    ...seriesOhlcRows('dfii10', fredRows.get('dfii10') ?? []),
-    ...seriesOhlcRows('t10yie', fredRows.get('t10yie') ?? []),
-    ...seriesOhlcRows('t5yie', fredRows.get('t5yie') ?? []),
-    ...seriesOhlcRows('hy_oas', fredRows.get('hy_oas') ?? []),
-    ...seriesOhlcRows('ig_oas', fredRows.get('ig_oas') ?? []),
-    ...seriesOhlcRows('wti', fredRows.get('wti') ?? []),
-    ...seriesOhlcRows('brent', fredRows.get('brent') ?? []),
-    ...seriesOhlcRows('gold_comex', fredRows.get('gold_comex') ?? []),
-    ...seriesOhlcRows('vixeq', cboeRows.get('vixeq') ?? []),
-    ...seriesOhlcRows('skew', cboeRows.get('skew') ?? []),
-    ...seriesOhlcRows('dspx', cboeRows.get('dspx') ?? []),
-    ...seriesOhlcRows('btc', btcRows),
-  ]
+  const seriesOhlc = [...seriesOhlcRows('btc', btcRows)]
 
   if (dryRun) {
     const latest = (rows) => (rows.length ? rows.map((r) => r.date).sort().at(-1) : 'none')
-    for (const [ind, rows] of [...fredRows.entries()].filter(([i]) => !i.endsWith('_fred') && i !== 'vix_cboe')) {
+    for (const [ind, rows] of [...fredRows.entries()].filter(([i]) => i !== 'dgs10_fred')) {
       console.log(`dry-run ${ind} latest=${latest(rows)} n=${rows.length}`)
     }
-    console.log(`dry-run t10y2y n=${derived.t10y2y.length} vixeq_vix_ratio n=${derived.vixeq_vix_ratio.length} btc n=${btcRows.length}`)
+    for (const [ind, rows] of close) console.log(`dry-run ${ind} latest=${latest(rows)} n=${rows.length}`)
+    console.log(`dry-run btc latest=${latest(btcRows)} n=${btcRows.length}`)
+    console.log(`dry-run t10y2y n=${derived.t10y2y.length} vixeq_vix_ratio n=${derived.vixeq_vix_ratio.length}`)
     process.exit(0)
   }
 

@@ -51,11 +51,14 @@ test('loadEnvFile does not override an already-set variable', () => {
   const dir = mkdtempSync(join(tmpdir(), 'db-admin-test-'))
   writeFileSync(join(dir, '.env'), 'SUPABASE_SERVICE_ROLE_KEY=from-file\nSUPABASE_URL=https://example.supabase.co\n')
   const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  const prevUrl = process.env.SUPABASE_URL
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'from-process'
+  delete process.env.SUPABASE_URL
   loadEnvFile(dir)
   assert.equal(process.env.SUPABASE_SERVICE_ROLE_KEY, 'from-process')
   assert.equal(process.env.SUPABASE_URL, 'https://example.supabase.co')
   if (prevKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY
   else process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey
-  delete process.env.SUPABASE_URL
+  if (prevUrl === undefined) delete process.env.SUPABASE_URL
+  else process.env.SUPABASE_URL = prevUrl
 })
