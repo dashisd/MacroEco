@@ -2,12 +2,12 @@ import { useEffect, useState } from 'react'
 import { TopBar } from './components/TopBar'
 import { MacroPage } from './components/MacroPage'
 import { MarketPage } from './components/MarketPage'
+import { MacroReportPage } from './components/MacroReportPage'
 import { MobileNav, Sidebar } from './components/Sidebar'
 import { pageFromHash, type AppPage } from './lib/pages'
 import { useDashboardData } from './hooks/useDashboardData'
 import { ETF_TICKERS } from './lib/etf'
 import { useEtfData } from './hooks/useEtfData'
-import type { ReportNote } from './types/database'
 
 export default function App() {
   const d = useDashboardData()
@@ -29,25 +29,9 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    document.title =
-      page === 'macro' ? '宏观数据 · 美国宏观短期看板' : '市场追踪 · 美国宏观短期看板'
+    const label = page === 'macro' ? '宏观数据' : page === 'report' ? '宏观报告' : '市场追踪'
+    document.title = `${label} · 美国宏观短期看板`
   }, [page])
-
-  const handleSelectNote = (note: ReportNote) => {
-    d.setSelectedNoteId(note.id)
-    if (note.indicator_id) {
-      d.setFocusedIndicatorId(note.indicator_id)
-      if (!d.enabledSeries.includes(note.indicator_id)) {
-        d.setEnabledSeries([...d.enabledSeries, note.indicator_id])
-        d.setActivePresetId(null)
-      }
-    }
-  }
-
-  const clearLinkage = () => {
-    d.setSelectedNoteId(null)
-    d.setFocusedIndicatorId(null)
-  }
 
   const focusIndicator = (id: string | null) => {
     d.setFocusedIndicatorId(id)
@@ -64,6 +48,7 @@ export default function App() {
   }
 
   const onMarket = page === 'market'
+  const pageTitle = onMarket ? '市场追踪' : page === 'report' ? '宏观报告' : '宏观数据'
   const etfCountReady = !(etf.loading && etf.loadedTickers === 0)
   const statusDetail = onMarket
     ? etfCountReady
@@ -78,7 +63,9 @@ export default function App() {
         <div className="sticky top-0 z-20 border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md">
           <MobileNav page={page} />
           <TopBar
-            title={onMarket ? '市场追踪' : '宏观数据'}
+            title={pageTitle}
+            showReportDate={page !== 'report'}
+            badge={page === 'report' ? '近两周' : '近一周'}
             meta={d.activeMeta}
             metaList={d.metaList}
             reportDate={d.reportDate}
@@ -98,13 +85,10 @@ export default function App() {
         <main className="mx-auto flex max-w-[1600px] flex-col gap-4 px-4 py-4 sm:px-6">
           {onMarket ? (
             <MarketPage d={d} etf={etf} onFocusIndicator={focusIndicator} />
+          ) : page === 'report' ? (
+            <MacroReportPage />
           ) : (
-            <MacroPage
-              d={d}
-              onSelectNote={handleSelectNote}
-              onClear={clearLinkage}
-              onFocusIndicator={focusIndicator}
-            />
+            <MacroPage d={d} onFocusIndicator={focusIndicator} />
           )}
 
           <footer className="pb-6 text-center text-xs text-slate-600">

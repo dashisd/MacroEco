@@ -13,6 +13,9 @@ interface Props {
   error: string | null
   onReportDateChange: (d: string | null) => void
   onRefresh: () => void
+  /** Report page uses its own date list, so hide the dashboard report-date selector. */
+  showReportDate?: boolean
+  badge?: string
 }
 
 export function TopBar({
@@ -27,6 +30,8 @@ export function TopBar({
   error,
   onReportDateChange,
   onRefresh,
+  showReportDate = true,
+  badge = '近一周',
 }: Props) {
   const dates = [...new Set(metaList.map((m) => m.report_date))].sort().reverse()
 
@@ -39,37 +44,41 @@ export function TopBar({
               {title}
             </h1>
             <span className="rounded-full bg-cyan-500/20 px-2.5 py-0.5 text-xs font-medium text-cyan-200 ring-1 ring-cyan-400/40">
-              近一周
+              {badge}
             </span>
           </div>
-          <p className="mt-1 text-sm text-slate-400">
-            报告日{' '}
-            <span className="font-medium text-slate-200">
-              {formatDateOnly(reportDate ?? meta?.report_date)}
-            </span>
-            <span className="mx-2 text-slate-600">·</span>
-            数据截至{' '}
-            <span className="font-medium text-cyan-300/90">
-              {formatShanghai(meta?.updated_at)}
-            </span>
-          </p>
+          {showReportDate ? (
+            <p className="mt-1 text-sm text-slate-400">
+              报告日{' '}
+              <span className="font-medium text-slate-200">
+                {formatDateOnly(reportDate ?? meta?.report_date)}
+              </span>
+              <span className="mx-2 text-slate-600">·</span>
+              数据截至{' '}
+              <span className="font-medium text-cyan-300/90">
+                {formatShanghai(meta?.updated_at)}
+              </span>
+            </p>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm text-slate-200 outline-none focus:ring-1 focus:ring-cyan-400/50"
-            value={reportDate ?? ''}
-            onChange={(e) => onReportDateChange(e.target.value || null)}
-            disabled={!dates.length}
-            aria-label="报告日"
-          >
-            {!dates.length && <option value="">暂无报告日</option>}
-            {dates.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
+          {showReportDate ? (
+            <select
+              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm text-slate-200 outline-none focus:ring-1 focus:ring-cyan-400/50"
+              value={reportDate ?? ''}
+              onChange={(e) => onReportDateChange(e.target.value || null)}
+              disabled={!dates.length}
+              aria-label="报告日"
+            >
+              {!dates.length && <option value="">暂无报告日</option>}
+              {dates.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          ) : null}
 
           <button
             type="button"
