@@ -29,13 +29,13 @@ The sidebar has two pages. 美国市场 opens 市场追踪. 市场数据 sparkli
 
 ## Daily sync (automation + MCP)
 
-Daily ETF + 10Y updates run as a scheduled Codex automation (`MacroEco 每日同步 ETF + 10Y`, cron, daily ~05:30 Asia/Shanghai). Each run an agent pulls the latest daily bars for the 31 ETFs and `US..TNX` through the FUTU connector and upserts them to Supabase through the Supabase connector:
+Daily updates run as a scheduled Codex automation (`MacroEco 每日同步 ETF + 10Y`, cron, daily ~05:30 Asia/Shanghai). Each run an agent pulls the latest daily bars through the FUTU connector and upserts them to Supabase through the Supabase connector:
 
 - `etf_prices` (31 tickers, forward-adjusted, source `futu`) and `etf_ratio_series` (5 total-return ratios)
-- `series_ohlc` / `series_1y` for `dgs10` (`US..TNX` ÷ 10 → percent)
+- `series_ohlc` / `series_1y` for macro/market series: `dgs10` (`US..TNX` ÷10), `dgs30` (`US..TYX` ÷10), `sp500` (`US..SPX`), `nasdaq` (`US..IXIC`), `dji` (`US..DJI`), `vix` (`US..VIX`), and the emerging-market series `usd_jpy`/`n225`/`usd_eur`/`usd_hkd`/`hsi`/`usd_cny`/`csi300`
 - `observations` for `dgs10` and the `indicators` metadata
 
-No service-role key, local OpenD, or Python is required for the scheduled path. For manual database administration use `scripts/db-admin.mjs` (`node scripts/db-admin.mjs list|upsert|delete`, with `delete` requiring a dry-run then `--yes`); it reads `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` from `.env`. The older `scripts/ingest-etf.mjs` and `scripts/ingest-dgs10-tnx.mjs` remain as service-role based fallback loaders.
+FUTU has no 2Y Treasury index or Euro Stoxx 50 cash index, so `dgs2`, `t10y2y` and `stoxx50` are not covered by this automation (they stay on their prior FRED/WSJ/Cboe sources). No service-role key, local OpenD, or Python is required for the scheduled path. For manual database administration use `scripts/db-admin.mjs` (`node scripts/db-admin.mjs list|upsert|delete`, with `delete` requiring a dry-run then `--yes`); it reads `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` from `.env`. The older `scripts/ingest-etf.mjs` and `scripts/ingest-dgs10-tnx.mjs` remain as service-role based fallback loaders.
 
 Tests and CI: `npm test` runs `node --test` unit tests, and `.github/workflows/ci.yml` runs lint + test + build on every push and PR. `npm run ci` runs the same checks locally.
 
