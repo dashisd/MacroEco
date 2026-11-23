@@ -11,6 +11,10 @@
  * Derived series are computed in-script:
  *   t10y2y = FRED DGS10 - FRED DGS2
  *   vixeq_vix_ratio = Cboe VIXEQ / Cboe VIX
+ * CNBC US2Y (Tradeweb) provides a fresher previous-day close than FRED's DGS2;
+ * it is used only to fill the latest dgs2 gap (never to rewrite FRED history).
+ * The freshest t10y2y is then computed from the dashboard's dgs10 (FUTU) and the
+ * CNBC dgs2 close when both exist on the same trade date.
  * Commodities (gold/wti/brent) are not here: they are sourced from FUTU
  * futures (US.GCmain / US.CLmain / US.BZmain) by the scheduled automation.
  */
@@ -21,6 +25,9 @@ import { pathToFileURL } from 'node:url'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+
+const CNBC_US2Y_URL =
+  'https://quote.cnbc.com/quote-html-webservice/quote.htm?partnerId=2&requestMethod=quick&exthrs=1&noform=1&fund=1&output=json&symbols=US2Y'
 
 // FRED series id -> dashboard indicator_id. dgs10_fred is only used to derive t10y2y.
 const FRED = [
@@ -143,6 +150,30 @@ export function parseOkxCandles(json) {
     .reverse()
 }
 
+export function parseCnbcQuote(json) {
+  const q = json?.QuickQuoteResult?.QuickQuote?.[0]
+  if (!q) return null
+  const value = Number(q.previous_day_closing)
+  if (!Number.isFinite(value)) return null
+  return {
+    symbol: String(q.symbol ?? 'US2Y'),
+    exchange: String(q.exchange ?? ''),
+    previousClose: value,
+    lastTime: String(q.last_time ?? ''),
+  }
+}
+
+export function previousTradingDay(dateStr) {
+  const base = String(dateStr).slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(base)) return null
+  const d = new Date(`${base}T12:00:00Z`)
+  if (Number.isNaN(d.getTime())) return null
+  do {
+    d.setUTCDate(d.getUTCDate() - 1)
+  } while (d.getUTCDay() === 0 || d.getUTCDay() === 6)
+  return d.toISOString().slice(0, 10)
+}
+
 export function buildDerived({ dgs10, dgs2, vix, vixeq }) {
   const t10y2y = []
   const d2 = new Map(dgs2.map((r) => [r.date, r.value]))
@@ -179,6 +210,15 @@ async function fetchJson(url) {
   const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } })
   if (!res.ok) throw new Error(`http ${res.status} ${url}`)
   return res.json()
+}
+
+async function fetchCnbcUs2Y() {
+  const json = await fetchJson(CNBC_US2Y_URL)
+  const quote = parseCnbcQuote(json)
+  if (!quote) return null
+  const date = previousTradingDay(quote.lastTime)
+  if (!date) return null
+  return { date, value: quote.previousClose, exchange: quote.exchange, symbol: quote.symbol }
 }
 
 async function upsertBatches(supabase, table, rows, onConflict) {
@@ -245,6 +285,19 @@ async function main() {
     console.warn(`okx BTC-USDT failed: ${err instanceof Error ? err.message : err}`)
   }
 
+  let cnbc = null
+  try {
+    cnbc = await fetchCnbcUs2Y()
+    console.log(`cnbc US2Y ${cnbc?.date ?? 'n/a'} close=${cnbc?.value ?? '-'} (${cnbc?.exchange ?? '-'})`)
+  } catch (err) {
+    console.warn(`cnbc US2Y failed: ${err instanceof Error ? err.message : err}`)
+  }
+
+  // CNBC only fills the freshest gap; it never rewrites dates FRED already covers.
+  const fredDgs2 = fredRows.get('dgs2') ?? []
+  const fredDgs2Max = fredDgs2.map((r) => r.date).sort().at(-1) ?? ''
+  const cnbcOverride = cnbc && cnbc.date > fredDgs2Max ? cnbc : null
+
   const derived = buildDerived({
     dgs10: fredRows.get('dgs10_fred') ?? [],
     dgs2: fredRows.get('dgs2') ?? [],
@@ -267,6 +320,10 @@ async function main() {
     ...series1yRows('vixeq_vix_ratio', derived.vixeq_vix_ratio),
   ]
 
+  if (cnbcOverride) {
+    series1y.push({ indicator_id: 'dgs2', date: cnbcOverride.date, value: cnbcOverride.value })
+  }
+
   const seriesOhlc = [...seriesOhlcRows('btc', btcRows)]
 
   if (dryRun) {
@@ -277,10 +334,30 @@ async function main() {
     for (const [ind, rows] of close) console.log(`dry-run ${ind} latest=${latest(rows)} n=${rows.length}`)
     console.log(`dry-run btc latest=${latest(btcRows)} n=${btcRows.length}`)
     console.log(`dry-run t10y2y n=${derived.t10y2y.length} vixeq_vix_ratio n=${derived.vixeq_vix_ratio.length}`)
+    console.log(
+      `dry-run cnbc US2Y ${cnbc?.date ?? 'none'} close=${cnbc?.value ?? '-'} override=${cnbcOverride ? 'yes' : 'no'}`,
+    )
     process.exit(0)
   }
 
   const supabase = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
+  if (cnbcOverride) {
+    const { data, error } = await supabase
+      .from('series_1y')
+      .select('value')
+      .eq('indicator_id', 'dgs10')
+      .eq('date', cnbcOverride.date)
+      .limit(1)
+    if (error) throw new Error(`dgs10 lookup: ${error.message}`)
+    const dgs10 = data?.[0]?.value
+    if (dgs10 != null && Number.isFinite(Number(dgs10))) {
+      const spread = Number((Number(dgs10) - cnbcOverride.value).toFixed(6))
+      series1y.push({ indicator_id: 't10y2y', date: cnbcOverride.date, value: spread })
+      console.log(`t10y2y override ${cnbcOverride.date} = ${dgs10} - ${cnbcOverride.value} = ${spread}`)
+    } else {
+      console.warn(`t10y2y override skipped: no dgs10 for ${cnbcOverride.date}`)
+    }
+  }
   await upsertBatches(supabase, 'series_1y', series1y, 'indicator_id,date')
   await upsertBatches(supabase, 'series_ohlc', seriesOhlc, 'indicator_id,date')
   console.log('http sync complete')

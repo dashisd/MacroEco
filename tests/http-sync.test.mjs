@@ -4,9 +4,11 @@ import {
   buildDerived,
   normalizeDate,
   parseCloseCsv,
+  parseCnbcQuote,
   parseFredCsv,
   parseOhlcCsv,
   parseOkxCandles,
+  previousTradingDay,
 } from '../scripts/sync/http.mjs'
 
 test('parseFredCsv skips missing (.) values', () => {
@@ -63,4 +65,36 @@ test('buildDerived computes t10y2y and vixeq_vix_ratio', () => {
   const out = buildDerived({ dgs10, dgs2, vix, vixeq })
   assert.deepEqual(out.t10y2y, [{ date: '2026-11-20', value: 0.412 }])
   assert.deepEqual(out.vixeq_vix_ratio, [{ date: '2026-11-20', value: 0.8 }])
+})
+
+test('parseCnbcQuote extracts previous close yield', () => {
+  const json = {
+    QuickQuoteResult: {
+      QuickQuote: [
+        {
+          symbol: 'US2Y',
+          exchange: 'Tradeweb',
+          previous_day_closing: '4.613',
+          bond_prev_day_closing_price: '100.0195',
+          last_time: '2026-11-23T02:36:52.000-0500',
+        },
+      ],
+    },
+  }
+  assert.deepEqual(parseCnbcQuote(json), {
+    symbol: 'US2Y',
+    exchange: 'Tradeweb',
+    previousClose: 4.613,
+    lastTime: '2026-11-23T02:36:52.000-0500',
+  })
+  assert.equal(parseCnbcQuote({ QuickQuoteResult: { QuickQuote: [] } }), null)
+  assert.equal(parseCnbcQuote({}), null)
+})
+
+test('previousTradingDay skips weekends', () => {
+  assert.equal(previousTradingDay('2026-11-23'), '2026-11-20') // Mon -> Fri
+  assert.equal(previousTradingDay('2026-11-24'), '2026-11-23') // Tue -> Mon
+  assert.equal(previousTradingDay('2026-11-22'), '2026-11-20') // Sun -> Fri
+  assert.equal(previousTradingDay('2026-11-23T02:36:52.000-0500'), '2026-11-20')
+  assert.equal(previousTradingDay('not-a-date'), null)
 })
