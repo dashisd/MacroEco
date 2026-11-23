@@ -33,9 +33,10 @@ Daily updates run as a scheduled Codex automation (`MacroEco 每日同步 ETF + 
 
 - `etf_prices` (31 tickers, forward-adjusted, source `futu`) and `etf_ratio_series` (5 total-return ratios)
 - `series_ohlc` / `series_1y` for macro/market series: `dgs10` (`US..TNX` ÷10), `dgs30` (`US..TYX` ÷10), `sp500` (`US..SPX`), `nasdaq` (`US..IXIC`), `dji` (`US..DJI`), `vix` (`US..VIX`), and the emerging-market series `usd_jpy`/`n225`/`usd_eur`/`usd_hkd`/`hsi`/`usd_cny`/`csi300`
+- `series_ohlc` / `series_1y` for FRED/Cboe/Binance series via `scripts/sync/http.mjs` (`npm run sync:http`): `dgs2` (FRED `DGS2`), `dfii10`, `t10yie`, `t5yie`, `hy_oas`, `ig_oas`, `wti`, `brent`, `gold_comex`, `vixeq`, `skew`, `dspx`, `btc`, plus derived `t10y2y` (`DGS10`-`DGS2`) and `vixeq_vix_ratio` (`VIXEQ`/`VIX`)
 - `observations` for `dgs10` and the `indicators` metadata
 
-FUTU has no 2Y Treasury index or Euro Stoxx 50 cash index, so `dgs2`, `t10y2y` and `stoxx50` are not covered by this automation (they stay on their prior FRED/WSJ/Cboe sources). No service-role key, local OpenD, or Python is required for the scheduled path. For manual database administration use `scripts/db-admin.mjs` (`node scripts/db-admin.mjs list|upsert|delete`, with `delete` requiring a dry-run then `--yes`); it reads `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` from `.env`. The older `scripts/ingest-etf.mjs` and `scripts/ingest-dgs10-tnx.mjs` remain as service-role based fallback loaders.
+FUTU has no 2Y Treasury index, so `dgs2`/`t10y2y` are sourced from FRED via `scripts/sync/http.mjs` instead. `stoxx50` (no Euro Stoxx 50 cash index) and `acmtp10` (NY Fed ACM term premium) remain outside this pipeline. The FUTU path needs no service-role key, local OpenD, or Python; the `scripts/sync/http.mjs` path reads `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` from `.env`. For manual database administration use `scripts/db-admin.mjs` (`node scripts/db-admin.mjs list|upsert|delete`, with `delete` requiring a dry-run then `--yes`). The older `scripts/ingest-etf.mjs` and `scripts/ingest-dgs10-tnx.mjs` remain as service-role based fallback loaders.
 
 Tests and CI: `npm test` runs `node --test` unit tests, and `.github/workflows/ci.yml` runs lint + test + build on every push and PR. `npm run ci` runs the same checks locally.
 

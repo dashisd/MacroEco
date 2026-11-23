@@ -9,6 +9,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "db:admin": "node scripts/db-admin.mjs",
+    "sync:http": "node scripts/sync/http.mjs",
     "test": "node --test",
     "ci": "npm run lint && npm test && npm run build"
   },
