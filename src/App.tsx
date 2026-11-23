@@ -64,6 +64,8 @@ export default function App() {
           <MobileNav page={page} />
           <TopBar
             title={pageTitle}
+            showReportDate={page !== 'report'}
+            badge={page === 'report' ? '近两周' : '近一周'}
             meta={d.activeMeta}
             metaList={d.metaList}
             reportDate={d.reportDate}
