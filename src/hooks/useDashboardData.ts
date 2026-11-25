@@ -17,10 +17,26 @@ import { ETF_TICKER_SET } from '../lib/etf'
 
 /** Sparkline pilots — always included in series_1y fetch (~5Y closes; cards slice 1Y). */
 export const SPARKLINE_PILOT_IDS = [
+  'dgs3m',
+  'dgs1',
   'dgs2',
   'dgs10',
   'dgs30',
+  't1y3m',
+  't2y1y',
   't10y2y',
+  't30y10y',
+  'dfii5',
+  'dfii10',
+  'acmtp10',
+  'sofr',
+  'effr',
+  'iorb',
+  'sofr_iorb',
+  'sofr_effr',
+  'hy_oas',
+  'ig_oas',
+  'hy_ig',
   'vix',
   'vixeq',
   'vixeq_vix_ratio',
@@ -34,12 +50,8 @@ export const SPARKLINE_PILOT_IDS = [
   ...EMERGING_MARKET_IDS,
 ] as const
 
-/** OHLC lazy-fetch targets (rates + vix). */
+/** OHLC lazy-fetch targets. Treasury rates are single-value series. */
 export const OHLC_LAZY_IDS = new Set([
-  'dgs2',
-  'dgs10',
-  'dgs30',
-  't10y2y',
   'vix',
   'sp500',
   'nasdaq',

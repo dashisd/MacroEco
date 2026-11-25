@@ -19,7 +19,20 @@ export const SERIES_PRESETS: { id: string; label: string; ids: string[] }[] = [
   {
     id: 'rates',
     label: '国债',
-    ids: ['dgs2', 'dgs10', 'dgs30', 't10y2y', 'dfii10'],
+    ids: [
+      'dgs3m',
+      'dgs1',
+      'dgs2',
+      'dgs10',
+      'dgs30',
+      't1y3m',
+      't2y1y',
+      't10y2y',
+      't30y10y',
+      'dfii5',
+      'dfii10',
+      'acmtp10',
+    ],
   },
   {
     id: 'bei',
@@ -39,7 +52,12 @@ export const SERIES_PRESETS: { id: string; label: string; ids: string[] }[] = [
   {
     id: 'credit',
     label: '信用',
-    ids: ['hy_oas', 'ig_oas'],
+    ids: ['hy_oas', 'ig_oas', 'hy_ig'],
+  },
+  {
+    id: 'liquidity',
+    label: '流动性',
+    ids: ['sofr', 'effr', 'iorb', 'sofr_iorb', 'sofr_effr'],
   },
   {
     id: 'market',
@@ -54,16 +72,14 @@ export const SERIES_PRESETS: { id: string; label: string; ids: string[] }[] = [
   },
 ]
 
-/**
- * Home-chart categories. ETF group buttons select single-ticker prices.
- * Ratio pairs are not a preset on this row.
- */
+/** Home-chart categories. ETF group buttons select single-ticker prices. */
 export const MACRO_TOGGLE_PRESET_IDS = [
   'rates',
   'bei',
   'pce_cpi',
   'vol',
   'credit',
+  'liquidity',
   'market',
   'etf_broad',
   'etf_sector',
@@ -72,12 +88,25 @@ export const MACRO_TOGGLE_PRESET_IDS = [
   'all',
 ]
 
-/** Groups that use sparkline cards and 4-per-row layout (v2.1). */
-export const READING_CHART_GROUP_IDS = new Set(['rates', 'market', 'vol'])
+/** Groups that use sparkline cards and 4-per-row layout. */
+export const READING_CHART_GROUP_IDS = new Set(['rates', 'market', 'vol', 'liquidity'])
 
 /** Preferred indicator order within a reading group. */
 export const READING_ITEM_ORDER: Record<string, string[]> = {
-  rates: ['dgs2', 'dgs10', 'dgs30', 't10y2y', 'dfii10', 'acmtp10'],
+  rates: [
+    'dgs3m',
+    'dgs1',
+    'dgs2',
+    'dgs10',
+    'dgs30',
+    't1y3m',
+    't2y1y',
+    't10y2y',
+    't30y10y',
+    'dfii5',
+    'dfii10',
+    'acmtp10',
+  ],
   market: ['sp500', 'nasdaq', 'dji', 'wti', 'brent', 'gold_comex', 'btc'],
   vol: ['vix', 'vixeq', 'vixeq_vix_ratio'],
   inflation: [
@@ -106,6 +135,11 @@ export const READING_ITEM_ORDER: Record<string, string[]> = {
   fed: [
     'fed_funds_target_upper',
     'fed_funds_target_lower',
+    'sofr',
+    'effr',
+    'iorb',
+    'sofr_iorb',
+    'sofr_effr',
     'tga',
     'wdtgal',
     'wresbal',
@@ -113,7 +147,16 @@ export const READING_ITEM_ORDER: Record<string, string[]> = {
     'on_rrp',
     'tga_close',
   ],
-  credit: ['hy_oas', 'ig_oas', 'cds_crwv_5y', 'cds_meta_5y', 'cds_googl_5y', 'cds_nvda_5y'],
+  liquidity: ['sofr', 'effr', 'iorb', 'sofr_iorb', 'sofr_effr'],
+  credit: [
+    'hy_oas',
+    'ig_oas',
+    'hy_ig',
+    'cds_crwv_5y',
+    'cds_meta_5y',
+    'cds_googl_5y',
+    'cds_nvda_5y',
+  ],
 }
 
 /** Latest-readings panel groups (display order). v2.1: 国债 → 市场 → 波动 first. */
@@ -126,7 +169,20 @@ export const READING_GROUPS: {
     id: 'rates',
     label: '国债',
     match: (id, cat) =>
-      ['dgs2', 'dgs10', 'dgs30', 't10y2y', 'dfii10', 'acmtp10'].includes(id) ||
+      [
+        'dgs3m',
+        'dgs1',
+        'dgs2',
+        'dgs10',
+        'dgs30',
+        't1y3m',
+        't2y1y',
+        't10y2y',
+        't30y10y',
+        'dfii5',
+        'dfii10',
+        'acmtp10',
+      ].includes(id) ||
       cat === 'rates',
   },
   {
@@ -177,26 +233,27 @@ export const READING_GROUPS: {
     id: 'credit',
     label: '信用',
     match: (id, cat) =>
-      ['hy_oas', 'ig_oas', 'cds_meta_5y', 'cds_googl_5y', 'cds_nvda_5y', 'cds_crwv_5y'].includes(
-        id,
-      ) ||       cat === 'credit',
+      [
+        'hy_oas',
+        'ig_oas',
+        'hy_ig',
+        'cds_meta_5y',
+        'cds_googl_5y',
+        'cds_nvda_5y',
+        'cds_crwv_5y',
+      ].includes(id) || cat === 'credit',
   },
 ]
 
 /**
- * Macro indicator ids rendered on 市场追踪 (大盘, 国债, 市场, 新兴市场).
- * 宏观数据 excludes these so rates / indices / vol are not shown twice.
- * dfii10, acmtp10, and other unmatched macro ids stay available as 其他.
- * Emerging-market ids are catalog-only until a later ingest writes them.
+ * Market-only macro ids. These stay on 市场追踪 and are excluded from 宏观数据
+ * to avoid duplicating indices, commodities, volatility and emerging markets.
+ * Rates and credit are deliberately not here: they appear on both surfaces.
  */
-export const MARKET_PAGE_MACRO_IDS = [
+export const MARKET_ONLY_MACRO_IDS = [
   'sp500',
   'nasdaq',
   'dji',
-  't10y2y',
-  'dgs2',
-  'dgs10',
-  'dgs30',
   'wti',
   'brent',
   'gold_comex',
@@ -207,8 +264,8 @@ export const MARKET_PAGE_MACRO_IDS = [
   ...EMERGING_MARKET_IDS,
 ] as const
 
-/** Latest-readings groups that remain on 宏观数据. */
-export const MACRO_PAGE_GROUP_IDS = ['inflation', 'labor', 'fed', 'credit'] as const
+/** Latest-readings groups shown on 宏观数据. */
+export const MACRO_PAGE_GROUP_IDS = ['rates', 'inflation', 'labor', 'fed', 'credit'] as const
 
 /** Parse leading 【类别】 tag from note text. */
 export function parseCategoryTag(text: string): { tag: string | null; body: string } {

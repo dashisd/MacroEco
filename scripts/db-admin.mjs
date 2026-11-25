@@ -109,7 +109,6 @@ const KNOWN_TABLES = [
   'series_ohlc',
   'etf_universe',
   'etf_prices',
-  'etf_ratio_series',
 ]
 
 async function main() {

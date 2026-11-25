@@ -1,5 +1,5 @@
 import type { DashboardState } from '../hooks/useDashboardData'
-import { MACRO_PAGE_GROUP_IDS, MARKET_PAGE_MACRO_IDS } from '../lib/categories'
+import { MACRO_PAGE_GROUP_IDS, MARKET_ONLY_MACRO_IDS } from '../lib/categories'
 import { ETF_TICKERS } from '../lib/etf'
 import { LatestReadings } from './LatestReadings'
 
@@ -8,7 +8,7 @@ interface Props {
   onFocusIndicator: (id: string | null) => void
 }
 
-const EXCLUDE_IDS = [...MARKET_PAGE_MACRO_IDS, ...ETF_TICKERS]
+const EXCLUDE_IDS = [...MARKET_ONLY_MACRO_IDS, ...ETF_TICKERS]
 
 export function MacroPage({ d, onFocusIndicator }: Props) {
   return (

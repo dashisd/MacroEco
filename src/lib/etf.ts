@@ -11,13 +11,6 @@ export interface EtfCatalogEntry {
   sort_order: number
 }
 
-export interface EtfRatioDef {
-  id: string
-  label: string
-  numerator: string
-  denominator: string
-}
-
 /** 31-ticker board catalog. A close is shown only when etf_prices already has one. */
 export const ETF_CATALOG: EtfCatalogEntry[] = [
   { ticker: 'SPY', name: 'SPDR S&P 500 ETF', group_id: 'broad', issuer: 'SSGA', sort_order: 10 },
@@ -59,19 +52,6 @@ export const ETF_GROUP_ORDER: { id: EtfGroupId; label: string }[] = [
   { id: 'credit_rates', label: '信用·利率' },
   { id: 'style_theme', label: '风格·主题' },
 ]
-
-/** Total-return ratios. Never substitute sp500 / nasdaq index series for SPY / QQQ. */
-export const ETF_RATIOS: EtfRatioDef[] = [
-  { id: 'spy_rsp', label: 'SPY/RSP', numerator: 'SPY', denominator: 'RSP' },
-  { id: 'qqq_spy', label: 'QQQ/SPY', numerator: 'QQQ', denominator: 'SPY' },
-  { id: 'iwm_spy', label: 'IWM/SPY', numerator: 'IWM', denominator: 'SPY' },
-  { id: 'xlk_xlf', label: 'XLK/XLF', numerator: 'XLK', denominator: 'XLF' },
-  { id: 'hyg_lqd', label: 'HYG/LQD', numerator: 'HYG', denominator: 'LQD' },
-]
-
-export const ETF_RATIO_IDS = ETF_RATIOS.map((r) => r.id)
-
-export const ETF_RATIO_ID_SET = new Set(ETF_RATIO_IDS)
 
 export const ETF_TICKERS = ETF_CATALOG.map((entry) => entry.ticker)
 
@@ -144,18 +124,6 @@ export function etfPriceIndicators(): Indicator[] {
   }))
 }
 
-export function etfRatioIndicators(): Indicator[] {
-  return ETF_RATIOS.map((r) => ({
-    id: r.id,
-    name: r.label,
-    category: 'etf_ratio',
-    frequency: 'D',
-    unit: '比值',
-    source_hint: 'etf_ratio_series · adj_close',
-    created_at: null,
-  }))
-}
-
 export interface EtfUniverseRow {
   ticker: string
   name: string
@@ -184,12 +152,6 @@ interface PricePayload {
   close: unknown
   adj_close: unknown
   volume: unknown
-}
-
-interface RatioPayload {
-  ratio_id: string
-  trade_date: string
-  value: unknown
 }
 
 function isGroupId(value: string): value is EtfGroupId {
@@ -275,40 +237,6 @@ export async function fetchEtfPrices(since: string): Promise<EtfPriceBar[]> {
   if (!supabaseConfigured) return []
   const chunks = await Promise.all(
     ETF_CATALOG.map((entry) => fetchTickerPrices(entry.ticker, since)),
-  )
-  return chunks.flat()
-}
-
-/** Read etf_ratio_series and shape it like a chart series. Does not write observations or series_1y. */
-export async function fetchEtfRatioPoints(since: string): Promise<SeriesPoint[]> {
-  if (!supabaseConfigured) return []
-  const chunks = await Promise.all(
-    ETF_RATIOS.map(async (ratio) => {
-      const rows: SeriesPoint[] = []
-      for (let from = 0; ; from += PAGE) {
-        const page = await supabase
-          .from('etf_ratio_series')
-          .select('ratio_id,trade_date,value')
-          .eq('ratio_id', ratio.id)
-          .gte('trade_date', since)
-          .order('trade_date', { ascending: true })
-          .range(from, from + PAGE - 1)
-        if (page.error) throw new Error(page.error.message)
-        const chunk = (page.data ?? []) as RatioPayload[]
-        for (const row of chunk) {
-          const value = asNumber(row.value)
-          if (value == null) continue
-          rows.push({
-            indicator_id: row.ratio_id,
-            date: row.trade_date,
-            value,
-          })
-        }
-        if (chunk.length < PAGE) break
-        if (from + PAGE > 20000) break
-      }
-      return rows
-    }),
   )
   return chunks.flat()
 }

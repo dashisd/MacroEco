@@ -3,7 +3,7 @@ import type { DashboardState } from '../hooks/useDashboardData'
 import type { useEtfData } from '../hooks/useEtfData'
 import { MACRO_TOGGLE_PRESET_IDS } from '../lib/categories'
 import { daysAgoIso } from '../lib/format'
-import { ETF_RATIO_ID_SET, ETF_TOGGLE_ORDER, etfPriceIndicators } from '../lib/etf'
+import { ETF_TOGGLE_ORDER, etfPriceIndicators } from '../lib/etf'
 import { seriesDisplayName } from '../types/database'
 import { SeriesChart } from './SeriesChart'
 import { SeriesDetailModal } from './SeriesDetailModal'
@@ -57,14 +57,13 @@ export function MarketPage({ d, etf, onFocusIndicator }: Props) {
 
   const chartSeries = useMemo(() => {
     const since = daysAgoIso(d.rangeDays)
-    const macro = d.series.filter((point) => !ETF_RATIO_ID_SET.has(point.indicator_id))
     const prices = etf.closeSeries.filter((point) => point.date >= since)
-    return [...macro, ...prices]
+    return [...d.series, ...prices]
   }, [d.series, d.rangeDays, etf.closeSeries])
 
   const toggleIds = useMemo(() => {
     const macro = d.availableSeriesIds.filter(
-      (id) => !ETF_RATIO_ID_SET.has(id) && !ETF_TOGGLE_ORDER.includes(id as (typeof ETF_TOGGLE_ORDER)[number]),
+      (id) => !ETF_TOGGLE_ORDER.includes(id as (typeof ETF_TOGGLE_ORDER)[number]),
     )
     return [...macro, ...ETF_TOGGLE_ORDER]
   }, [d.availableSeriesIds])

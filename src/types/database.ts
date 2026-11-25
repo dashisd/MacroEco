@@ -179,15 +179,28 @@ export const SERIES_COLORS: Record<string, string> = {
   dspx: '#8b5cf6', // violet
   vixeq_vix_ratio: '#d946ef', // fuchsia
   // 利率
+  dgs3m: '#a3e635', // lime
+  dgs1: '#34d399', // emerald
   dgs2: '#84cc16', // lime
   dgs10: '#14b8a6', // teal
   dgs30: '#0ea5e9', // sky
+  t1y3m: '#fbbf24', // amber
+  t2y1y: '#fb923c', // orange
   t10y2y: '#f43f5e', // rose
+  t30y10y: '#c084fc', // purple
+  dfii5: '#2dd4bf', // teal
   dfii10: '#10b981', // emerald
   acmtp10: '#64748b', // slate
+  // 流动性
+  sofr: '#f97316', // orange
+  effr: '#eab308', // yellow
+  iorb: '#22d3ee', // cyan
+  sofr_iorb: '#f472b6', // pink
+  sofr_effr: '#a78bfa', // violet
   // 信用
   hy_oas: '#ec4899', // pink
   ig_oas: '#c026d3', // magenta
+  hy_ig: '#f59e0b', // amber
   // ETF 行情（etf_prices close）
   SPY: '#2563eb',
   RSP: '#059669',
@@ -220,12 +233,6 @@ export const SERIES_COLORS: Record<string, string> = {
   IGV: '#d8b4fe',
   VGT: '#7dd3fc',
   MAGS: '#ff4d6d',
-  // ETF 相对强弱（etf_ratio_series，调整后收盘）
-  spy_rsp: '#38bdf8',
-  qqq_spy: '#a3e635',
-  iwm_spy: '#fb7185',
-  xlk_xlf: '#f472b6',
-  hyg_lqd: '#fdba74',
 }
 
 /** Fallback palette when an id has no fixed color — spaced hues for dark bg. */

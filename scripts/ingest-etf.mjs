@@ -1,11 +1,9 @@
 /**
- * Upsert ~5y daily bars for the 31-ticker US ETF universe into etf_prices,
- * then upsert the five relative-strength ratios into etf_ratio_series.
+ * Upsert ~5y daily bars for the 31-ticker US ETF universe into etf_prices.
  *
- * Ratios use adj_close (total return). If adj_close is null, that leg falls
- * back to close and the ratio source is marked close_fallback. quality_flag
- * stays single_source in both cases: one free vendor, not cross-checked.
- * A missing print is skipped. This script never deletes rows.
+ * The legacy etf_ratio_series table was removed; this loader no longer writes
+ * relative-strength ratios. A missing print is skipped. This script never
+ * deletes rows.
  *
  *   SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... node scripts/ingest-etf.mjs
  *   node scripts/ingest-etf.mjs --dry-run
@@ -49,14 +47,6 @@ const UNIVERSE = [
   ['IGV', 'iShares Expanded Tech-Software Sector ETF', 'style_theme', 'iShares', 250],
   ['VGT', 'Vanguard Information Technology ETF', 'style_theme', 'Vanguard', 260],
   ['MAGS', 'Roundhill Magnificent Seven ETF', 'style_theme', 'Roundhill', 270],
-]
-
-const RATIOS = [
-  ['spy_rsp', 'SPY', 'RSP'],
-  ['qqq_spy', 'QQQ', 'SPY'],
-  ['iwm_spy', 'IWM', 'SPY'],
-  ['xlk_xlf', 'XLK', 'XLF'],
-  ['hyg_lqd', 'HYG', 'LQD'],
 ]
 
 const UA =
@@ -214,40 +204,6 @@ async function fetchTicker(ticker, fromIso, toIso) {
   return { source: 'nasdaq', bars }
 }
 
-function legLevel(bar) {
-  if (!bar) return null
-  if (bar.adj_close != null) return { value: bar.adj_close, adjusted: true }
-  if (bar.close != null) return { value: bar.close, adjusted: false }
-  return null
-}
-
-export function buildRatioRows(barsByTicker, nowIso) {
-  const rows = []
-  for (const [ratioId, numerator, denominator] of RATIOS) {
-    const numMap = barsByTicker.get(numerator)
-    const denMap = barsByTicker.get(denominator)
-    if (!numMap || !denMap) continue
-    for (const [tradeDate, numBar] of numMap) {
-      const denBar = denMap.get(tradeDate)
-      const numLeg = legLevel(numBar)
-      const denLeg = legLevel(denBar)
-      if (!numLeg || !denLeg || denLeg.value === 0) continue
-      const adjusted = numLeg.adjusted && denLeg.adjusted
-      rows.push({
-        ratio_id: ratioId,
-        trade_date: tradeDate,
-        value: numLeg.value / denLeg.value,
-        numerator_ticker: numerator,
-        denominator_ticker: denominator,
-        source: adjusted ? 'adj_close' : 'close_fallback',
-        quality_flag: 'single_source',
-        updated_at: nowIso,
-      })
-    }
-  }
-  return rows
-}
-
 function priceRows(ticker, source, bars, nowIso) {
   return bars.map((bar) => ({
     ticker,
@@ -317,36 +273,13 @@ const fetched = await mapPool(UNIVERSE, 4, async ([ticker]) => {
 })
 
 const failures = fetched.filter((row) => row.error)
-const barsByTicker = new Map(
-  fetched.filter((row) => row.bars.length).map((row) => [row.ticker, new Map(row.bars.map((bar) => [bar.trade_date, bar]))]),
-)
 const nowIso = new Date().toISOString()
-const ratios = buildRatioRows(barsByTicker, nowIso)
 const prices = fetched.flatMap((row) =>
   row.bars.length ? priceRows(row.ticker, row.source, row.bars, nowIso) : [],
 )
 
-const byRatio = new Map()
-for (const row of ratios) {
-  const bucket = byRatio.get(row.ratio_id) ?? { n: 0, fallback: 0 }
-  bucket.n += 1
-  if (row.source === 'close_fallback') bucket.fallback += 1
-  byRatio.set(row.ratio_id, bucket)
-}
-for (const [id, bucket] of byRatio) {
-  console.log(`${id} ${bucket.n} ratios close_fallback ${bucket.fallback}`)
-}
-
 if (dryRun) {
-  const sampleDate = fetched
-    .flatMap((row) => row.bars.map((bar) => bar.trade_date))
-    .sort()
-    .at(-1)
-  console.log(`dry-run sample ${sampleDate ?? 'none'}`)
-  for (const row of ratios.filter((r) => r.trade_date === sampleDate)) {
-    console.log(`  ${row.ratio_id} ${row.value} ${row.source}`)
-  }
-  console.log(`dry-run prices ${prices.length} ratios ${ratios.length} failures ${failures.length}`)
+  console.log(`dry-run prices ${prices.length} failures ${failures.length}`)
   process.exit(failures.length ? 1 : 0)
 }
 
@@ -368,7 +301,6 @@ if (universeError) throw new Error(`etf_universe upsert: ${universeError.message
 console.log(`upserted etf_universe ${universeRows.length}`)
 
 await upsertBatches(supabase, 'etf_prices', prices, 'ticker,trade_date')
-await upsertBatches(supabase, 'etf_ratio_series', ratios, 'ratio_id,trade_date')
 
 if (failures.length) {
   console.error(`finished with ${failures.length} ticker failures; existing rows were left in place`)
