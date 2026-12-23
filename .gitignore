@@ -27,3 +27,32 @@ dist-ssr
 .env.*
 !.env.example
 .env.local
+
+# FUTU OAuth credentials (never commit)
+data/futu/oauth.json
+
+# A-RARI raw ingest cache (large; regenerate via scripts/arari/ingest.py)
+data/arari/cache/
+
+# One-off scratch scripts / debug dumps (never commit)
+.tmp-*
+.tmp_*
+.debug_*
+scripts/_tmp_*
+
+# Python bytecode / vendored runtime
+__pycache__/
+*.pyc
+.wechat_lib/
+
+# Generated daily report artifacts (reproducible)
+/ficc_daily_*
+/US_Rates_*
+/US_Rates/
+
+# Raw ingest caches
+data/erp/cache/
+
+# Supabase CLI scratch state
+supabase/.temp/
+
