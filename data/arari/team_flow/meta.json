@@ -1,0 +1,11 @@
+{
+  "float_ratio": 0.7431157172198679,
+  "updated_at": "2026-12-19T15:56:20+08:00",
+  "float_ratio_basis": {
+    "index_float_mktcap": 48670710224976.93,
+    "index_total_mktcap": 65495466045400.0,
+    "snapshot_date": "2026-12-19",
+    "weekly_total_mv_date": "2026-12-18",
+    "note": "东方财富指数快照 f117 ÷ 沪深300成分股总市值（乐咕乐股周度 total_mv × 1e4）；与东财成分股 f21/f20 合计一致（48.682/65.507 万亿）"
+  }
+}

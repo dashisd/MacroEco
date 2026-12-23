@@ -1,0 +1,14 @@
+{
+  "szse": {
+    "series_id": "etf.share.szse.*",
+    "status": "ok",
+    "windows": 34,
+    "windows_with_data": 21,
+    "rows": 2381,
+    "first": "2016-12-19",
+    "last": "2026-12-15",
+    "max_gap_days": 37,
+    "gaps_gt_10d": 6,
+    "seconds": 76.0
+  }
+}
