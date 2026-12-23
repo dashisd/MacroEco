@@ -12,6 +12,7 @@ import {
   parseOhlcCsv,
   parseOkxCandles,
   parseTreasuryCsv,
+  mergeTreasuryRows,
 } from '../scripts/sync/http.mjs'
 
 test('parseFredCsv skips missing (.) values', () => {
@@ -141,4 +142,27 @@ test('buildSpreads uses long end minus short end', () => {
   assert.deepEqual(spreads.hy_ig, [{ date, value: 2.78 }])
   assert.deepEqual(spreads.sofr_effr, [{ date, value: 0.04 }])
   assert.deepEqual(spreads.sofr_iorb, [{ date, value: 0.02 }])
+})
+test('mergeTreasuryRows dedupes by date and lets current-month rows win', () => {
+  const archive = [
+    { date: '2026-11-28', value: 1 },
+    { date: '2026-11-27', value: 2 },
+  ]
+  const current = [
+    { date: '2026-12-02', value: 3 },
+    { date: '2026-11-28', value: 9 },
+  ]
+  const merged = mergeTreasuryRows(archive, current)
+  assert.deepEqual(
+    merged.map((row) => row.date),
+    ['2026-11-27', '2026-11-28', '2026-12-02'],
+  )
+  assert.equal(merged.find((row) => row.date === '2026-11-28').value, 9)
+})
+
+test('mergeTreasuryRows tolerates empty and missing sets', () => {
+  assert.deepEqual(mergeTreasuryRows([], undefined, null), [])
+  assert.deepEqual(mergeTreasuryRows([{ value: 1 }], [{ date: '2026-12-01', value: 2 }]), [
+    { date: '2026-12-01', value: 2 },
+  ])
 })

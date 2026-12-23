@@ -7,73 +7,35 @@
  *
  *   SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... node scripts/ingest-etf.mjs
  *   node scripts/ingest-etf.mjs --dry-run
+ *   import { ingestEtfs } from "./scripts/ingest-etf.mjs"
  *
  * URL falls back to VITE_SUPABASE_URL. A local .env is loaded only to fill
- * variables that are not already set. Secrets are never printed.
+ * variables that are not already set, and only when writing. Secrets are never
+ * printed.
  */
 import { createClient } from '@supabase/supabase-js'
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { loadEnvFile } from './lib/env.mjs'
 
-const UNIVERSE = [
-  ['SPY', 'SPDR S&P 500 ETF', 'broad', 'SSGA', 10],
-  ['RSP', 'Invesco S&P 500 Equal Weight', 'broad', 'Invesco', 20],
-  ['QQQ', 'Invesco QQQ', 'broad', 'Invesco', 30],
-  ['IWM', 'iShares Russell 2000', 'broad', 'iShares', 40],
-  ['XLK', 'Technology Select Sector SPDR', 'sector', 'SSGA', 50],
-  ['XLF', 'Financial Select Sector SPDR', 'sector', 'SSGA', 60],
-  ['XLI', 'Industrial Select Sector SPDR', 'sector', 'SSGA', 70],
-  ['XLE', 'Energy Select Sector SPDR', 'sector', 'SSGA', 80],
-  ['XLV', 'Health Care Select Sector SPDR', 'sector', 'SSGA', 90],
-  ['XLP', 'Consumer Staples Select Sector SPDR', 'sector', 'SSGA', 100],
-  ['XLU', 'Utilities Select Sector SPDR', 'sector', 'SSGA', 110],
-  ['XBI', 'SPDR S&P Biotech ETF', 'sector', 'SSGA', 115],
-  ['XLY', 'Consumer Discretionary Select Sector SPDR', 'sector', 'SSGA', 116],
-  ['XLC', 'Communication Services Select Sector SPDR', 'sector', 'SSGA', 117],
-  ['XLB', 'Materials Select Sector SPDR', 'sector', 'SSGA', 118],
-  ['HYG', 'iShares iBoxx High Yield Corporate', 'credit_rates', 'iShares', 120],
-  ['LQD', 'iShares iBoxx Investment Grade Corporate', 'credit_rates', 'iShares', 130],
-  ['TLT', 'iShares 20+ Year Treasury Bond', 'credit_rates', 'iShares', 140],
-  ['SGOV', 'iShares 0-3 Month Treasury Bond ETF', 'credit_rates', 'iShares', 145],
-  ['SCHD', 'Schwab US Dividend Equity ETF', 'style_theme', 'Schwab', 160],
-  ['MTUM', 'iShares MSCI USA Momentum Factor ETF', 'style_theme', 'iShares', 170],
-  ['QUAL', 'iShares MSCI USA Quality Factor ETF', 'style_theme', 'iShares', 180],
-  ['ARKK', 'ARK Innovation ETF', 'style_theme', 'ARK', 190],
-  ['VPU', 'Vanguard Utilities ETF', 'style_theme', 'Vanguard', 200],
-  ['VHT', 'Vanguard Health Care ETF', 'style_theme', 'Vanguard', 210],
-  ['VTV', 'Vanguard Value ETF', 'style_theme', 'Vanguard', 220],
-  ['VT', 'Vanguard Total World Stock ETF', 'style_theme', 'Vanguard', 230],
-  ['KBE', 'SPDR S&P Bank ETF', 'style_theme', 'SSGA', 240],
-  ['IGV', 'iShares Expanded Tech-Software Sector ETF', 'style_theme', 'iShares', 250],
-  ['VGT', 'Vanguard Information Technology ETF', 'style_theme', 'Vanguard', 260],
-  ['MAGS', 'Roundhill Magnificent Seven ETF', 'style_theme', 'Roundhill', 270],
-]
+export { loadEnvFile }
+import { pathToFileURL } from 'node:url'
+import { ETF_UNIVERSE, universeRows } from './lib/etf-universe.mjs'
+import { incrementalUpsert } from './lib/incremental-upsert.mjs'
+import { ensureNetworkProxy } from './lib/net-proxy.mjs'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
 
-const dryRun = process.argv.includes('--dry-run')
+/** Trading days back from today; ~10y covers CQRI's 5Y rolling window plus a 200MA warm-up. */
+export const DEFAULT_LOOKBACK_DAYS = 365 * 10 + 10
 
-function loadEnvFile() {
-  const path = resolve('.env')
-  if (!existsSync(path)) return
-  const text = readFileSync(path, 'utf8')
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (!trimmed || trimmed.startsWith('#')) continue
-    const eq = trimmed.indexOf('=')
-    if (eq <= 0) continue
-    const key = trimmed.slice(0, eq).trim()
-    let value = trimmed.slice(eq + 1).trim()
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1)
-    }
-    if (process.env[key] == null || process.env[key] === '') process.env[key] = value
-  }
+/** Yahoo answers 403 from some regions; flip this after the first block. */
+let yahooDisabled = false
+
+/** Reset per-run source state so repeated ingestEtfs() calls behave the same. */
+export function resetSourceState() {
+  yahooDisabled = false
 }
+
 
 function isoDaysAgo(days) {
   const d = new Date()
@@ -192,16 +154,133 @@ function dedupeBars(bars) {
   return [...byDate.values()].sort((a, b) => a.trade_date.localeCompare(b.trade_date))
 }
 
-async function fetchTicker(ticker, fromIso, toIso) {
-  try {
-    const bars = dedupeBars(await fetchYahoo(ticker, fromIso, toIso))
-    if (bars.length) return { source: 'yahoo', bars }
-  } catch (err) {
-    console.warn(`${ticker}: yahoo failed (${err instanceof Error ? err.message : err}); trying nasdaq`)
+const NASDAQ_MONTHS = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+}
+
+/** Nasdaq info stamps look like "Dec 2, 2026". Parse them without timezone drift. */
+export function parseNasdaqStamp(text) {
+  const match = /^([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2}),\s*(\d{4})$/.exec(String(text ?? '').trim())
+  if (!match) return null
+  const month = NASDAQ_MONTHS[match[1].toLowerCase()]
+  if (!month) return null
+  const day = Number(match[2])
+  if (!(day >= 1 && day <= 31)) return null
+  return `${match[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+async function fetchNasdaqInfo(ticker) {
+  const url = `https://api.nasdaq.com/api/quote/${ticker}/info?assetclass=etf`
+  const res = await fetch(url, {
+    headers: { 'User-Agent': UA, Accept: 'application/json', Referer: 'https://www.nasdaq.com/' },
+  })
+  if (!res.ok) throw new Error(`nasdaq info ${ticker} http ${res.status}`)
+  const body = await res.json()
+  const data = body?.data
+  if (!data) throw new Error(`nasdaq info ${ticker} empty payload`)
+  return {
+    marketStatus: String(data.marketStatus ?? '').trim(),
+    lastSalePrice: num(data.primaryData?.lastSalePrice),
+    quoteDate: parseNasdaqStamp(data.primaryData?.lastTradeTimestamp),
   }
-  const bars = dedupeBars(await fetchNasdaq(ticker, fromIso, toIso))
-  if (!bars.length) throw new Error(`no bars for ${ticker}`)
-  return { source: 'nasdaq', bars }
+}
+
+/**
+ * Nasdaq's historical table can lag the last completed session by a day. When
+ * the quote endpoint confirms the market is closed and reports a newer
+ * settlement date, append a close-only bar so the dashboard is not stuck on
+ * yesterday. OHLC stays null and the row is tagged quality_flag=close_only.
+ */
+export function appendCloseOnlyBar(bars, quote, toIso) {
+  const { marketStatus, lastSalePrice, quoteDate } = quote ?? {}
+  if (marketStatus !== 'Closed') return bars
+  if (!quoteDate || lastSalePrice == null || !(lastSalePrice > 0)) return bars
+  if (toIso && quoteDate > toIso) return bars
+  const last = bars.at(-1)?.trade_date ?? ''
+  if (quoteDate <= last) return bars
+  return [
+    ...bars,
+    {
+      trade_date: quoteDate,
+      open: null,
+      high: null,
+      low: null,
+      close: lastSalePrice,
+      adj_close: null,
+      volume: null,
+      source: 'nasdaq_quote',
+      quality_flag: 'close_only',
+    },
+  ]
+}
+
+function isYahooBlocked(message) {
+  return /\bhttp (403|429)\b/.test(message)
+}
+
+/**
+ * Nasdaq stays primary; Yahoo is the backup. Some networks block Yahoo for the
+ * machine's direct egress IP: the same URL returns 403 from Node/curl while a
+ * browser behind the system proxy gets 200. scripts/lib/net-proxy.mjs fixes the
+ * routing, so a 403 here is a configuration hint, not a dead source. Yahoo is
+ * still disabled for the rest of the run after the first block so 31 tickers do
+ * not each wait on the same rejection.
+ */
+async function fetchTicker(ticker, fromIso, toIso, logger) {
+  const order = ['nasdaq', 'yahoo']
+  const failures = []
+
+  for (const source of order) {
+    if (source === 'yahoo' && yahooDisabled) {
+      failures.push('yahoo skipped (disabled after earlier 403/429)')
+      continue
+    }
+    try {
+      if (source === 'nasdaq') {
+        const bars = dedupeBars(await fetchNasdaq(ticker, fromIso, toIso))
+        if (!bars.length) {
+          failures.push('nasdaq returned no bars')
+          logger.warn(`${ticker}: nasdaq returned no bars`)
+          continue
+        }
+        let quote = null
+        try {
+          quote = await fetchNasdaqInfo(ticker)
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err)
+          logger.warn(`${ticker}: nasdaq info failed (${message}); close-only backfill skipped`)
+        }
+        const filled = appendCloseOnlyBar(bars, quote, toIso)
+        if (filled.length > bars.length) {
+          logger.log(`${ticker}: appended close-only bar ${filled.at(-1)?.trade_date} from nasdaq quote`)
+        }
+        return { source: 'nasdaq', bars: filled }
+      }
+
+      const bars = dedupeBars(await fetchYahoo(ticker, fromIso, toIso))
+      if (bars.length) return { source: 'yahoo', bars }
+      failures.push('yahoo returned no bars')
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (source === 'yahoo') {
+        if (isYahooBlocked(message)) {
+          yahooDisabled = true
+          logger.warn(
+            `${ticker}: yahoo failed (${message}); Yahoo rejects this host's direct egress. ` +
+              'Set HTTPS_PROXY (or let scripts/lib/net-proxy.mjs pick up the system proxy) and retry.',
+          )
+        } else {
+          logger.warn(`${ticker}: yahoo failed (${message})`)
+        }
+      } else {
+        logger.warn(`${ticker}: nasdaq failed (${message})`)
+      }
+      failures.push(`${source} ${message}`)
+    }
+  }
+
+  throw new Error(failures.join('; '))
 }
 
 function priceRows(ticker, source, bars, nowIso) {
@@ -214,8 +293,8 @@ function priceRows(ticker, source, bars, nowIso) {
     close: bar.close,
     adj_close: bar.adj_close,
     volume: bar.volume,
-    source,
-    quality_flag: 'single_source',
+    source: bar.source ?? source,
+    quality_flag: bar.quality_flag ?? 'single_source',
     updated_at: nowIso,
   }))
 }
@@ -235,75 +314,130 @@ async function mapPool(items, limit, fn) {
   return out
 }
 
-async function upsertBatches(supabase, table, rows, onConflict) {
-  const batch = 400
-  for (let i = 0; i < rows.length; i += batch) {
-    const chunk = rows.slice(i, i + batch)
-    const { error } = await supabase.from(table).upsert(chunk, { onConflict })
-    if (error) throw new Error(`${table} upsert: ${error.message}`)
-    console.log(`upserted ${table} ${Math.min(i + chunk.length, rows.length)}/${rows.length}`)
-  }
-}
-
-loadEnvFile()
-
-const fromIso = isoDaysAgo(365 * 5 + 10)
-const toIso = new Date().toISOString().slice(0, 10)
-const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
-const key = process.env.SUPABASE_SERVICE_ROLE_KEY
-
-if (!dryRun && (!url || !key)) {
-  console.error('Need SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY')
-  process.exit(1)
-}
-
-const fetched = await mapPool(UNIVERSE, 4, async ([ticker]) => {
+export async function upsertBatches(supabase, table, rows, onConflict, logger = console) {
   try {
-    const result = await fetchTicker(ticker, fromIso, toIso)
-    const adj = result.bars.filter((bar) => bar.adj_close != null).length
-    console.log(
-      `${ticker} ${result.source} ${result.bars.length} bars ${result.bars[0]?.trade_date} → ${result.bars.at(-1)?.trade_date} adj ${adj}`,
-    )
-    return { ticker, ...result, error: null }
+    return await incrementalUpsert(supabase, { table, rows, onConflict, logger })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    console.error(`${ticker} failed: ${message}`)
-    return { ticker, source: null, bars: [], error: message }
+    // Migration 007 adds 'close_only' to the etf_prices quality_flag check.
+    // If it has not been applied yet, fall back to the already-allowed
+    // 'single_source' flag: the bar still comes from one official Nasdaq
+    // endpoint, only its OHLC columns are null.
+    if (table === 'etf_prices' && /quality_flag/i.test(message)) {
+      logger.warn(`etf_prices: quality_flag check rejects close_only (migration 007 pending?); retrying as single_source`)
+      const patched = rows.map((row) => (row.quality_flag === 'close_only' ? { ...row, quality_flag: 'single_source' } : row))
+      return incrementalUpsert(supabase, { table, rows: patched, onConflict, logger })
+    }
+    throw err
   }
-})
-
-const failures = fetched.filter((row) => row.error)
-const nowIso = new Date().toISOString()
-const prices = fetched.flatMap((row) =>
-  row.bars.length ? priceRows(row.ticker, row.source, row.bars, nowIso) : [],
-)
-
-if (dryRun) {
-  console.log(`dry-run prices ${prices.length} failures ${failures.length}`)
-  process.exit(failures.length ? 1 : 0)
 }
 
-const supabase = createClient(url, key, {
-  auth: { persistSession: false, autoRefreshToken: false },
-})
-
-const universeRows = UNIVERSE.map(([ticker, name, group_id, issuer, sort_order]) => ({
-  ticker,
-  name,
-  group_id,
-  issuer,
-  sort_order,
-}))
-const { error: universeError } = await supabase
-  .from('etf_universe')
-  .upsert(universeRows, { onConflict: 'ticker' })
-if (universeError) throw new Error(`etf_universe upsert: ${universeError.message}`)
-console.log(`upserted etf_universe ${universeRows.length}`)
-
-await upsertBatches(supabase, 'etf_prices', prices, 'ticker,trade_date')
-
-if (failures.length) {
-  console.error(`finished with ${failures.length} ticker failures; existing rows were left in place`)
-  process.exit(1)
+function resolveClient(injected) {
+  if (injected) return injected
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!url || !key) {
+    throw new Error('Need SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY')
+  }
+  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
 }
-console.log('etf ingest complete')
+
+/**
+ * Fetch the ETF universe and (unless dryRun) upsert etf_universe + etf_prices.
+ *
+ * A single ticker failure never aborts the stage; if every ticker fails the
+ * stage throws. Writes are impossible in dry-run mode, which also means no
+ * Supabase credentials are required.
+ */
+export async function ingestEtfs({
+  dryRun = false,
+  fromIso = null,
+  toIso = null,
+  lookbackDays = DEFAULT_LOOKBACK_DAYS,
+  logger = console,
+  supabase: injectedSupabase = null,
+  nowIso = new Date().toISOString(),
+} = {}) {
+  const started = Date.now()
+  resetSourceState()
+  const end = toIso ?? nowIso.slice(0, 10)
+  const start = fromIso ?? isoDaysAgo(lookbackDays)
+
+  const fetched = await mapPool(ETF_UNIVERSE, 4, async (row) => {
+    const { ticker } = row
+    try {
+      const result = await fetchTicker(ticker, start, end, logger)
+      logger.log(
+        `${ticker} ${result.source} ${result.bars.length} bars ${result.bars[0]?.trade_date} -> ${result.bars.at(-1)?.trade_date}`,
+      )
+      return { ticker, ...result, error: null }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      logger.error(`${ticker} failed: ${message}`)
+      return { ticker, source: null, bars: [], error: message }
+    }
+  })
+
+  const failures = fetched
+    .filter((row) => row.error)
+    .map((row) => ({ ticker: row.ticker, error: row.error }))
+  const prices = fetched.flatMap((row) =>
+    row.bars.length ? priceRows(row.ticker, row.source, row.bars, nowIso) : [],
+  )
+  const latestDate = prices.map((row) => row.trade_date).sort().at(-1) ?? null
+
+  if (!prices.length) {
+    throw new Error(`etf ingest produced no rows (${failures.length} ticker failures)`)
+  }
+  const status = failures.length ? 'partial' : 'ok'
+
+  if (!dryRun) {
+    const supabase = resolveClient(injectedSupabase)
+    const universe = universeRows()
+    const { error: universeError } = await supabase
+      .from('etf_universe')
+      .upsert(universe, { onConflict: 'ticker' })
+    if (universeError) throw new Error(`etf_universe upsert: ${universeError.message}`)
+    logger.log(`upserted etf_universe ${universe.length}`)
+    await upsertBatches(supabase, 'etf_prices', prices, 'ticker,trade_date', logger)
+  }
+
+  logger.log(
+    `ETF ${dryRun ? 'dry-run' : 'write'}: rows=${prices.length} latest=${latestDate ?? 'none'} failures=${failures.length}`,
+  )
+  return {
+    status,
+    rows: prices.length,
+    latestDate,
+    durationMs: Date.now() - started,
+    failures,
+  }
+}
+
+function parseCli(argv) {
+  const flags = { dryRun: false, fromIso: null, toIso: null }
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--dry-run') flags.dryRun = true
+    else if (arg.startsWith('--from=')) flags.fromIso = arg.slice('--from='.length)
+    else if (arg.startsWith('--to=')) flags.toIso = arg.slice('--to='.length)
+  }
+  return flags
+}
+
+async function main() {
+  const flags = parseCli(process.argv)
+  // .env may carry MACRO_ECO_PROXY; read it before proxy detection re-launches.
+  loadEnvFile()
+  ensureNetworkProxy(import.meta.url)
+  const result = await ingestEtfs(flags)
+  console.log(JSON.stringify(result))
+  if (result.status !== 'ok') process.exitCode = 1
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : err)
+    process.exitCode = 1
+  })
+}

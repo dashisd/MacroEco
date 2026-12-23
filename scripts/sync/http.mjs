@@ -3,6 +3,7 @@
  * public.series_ohlc through the service-role key.
  *
  *   node scripts/sync/http.mjs [--dry-run] [--full]
+ *   import { syncHttp } from "./scripts/sync/http.mjs"
  *
  * Sources:
  *   U.S. Treasury daily par yield curve: 3M / 1Y / 2Y / 10Y / 30Y
@@ -22,23 +23,37 @@
  *   sofr_effr = sofr - effr
  *   hy_ig = hy_oas - ig_oas
  *   vixeq_vix_ratio = VIXEQ / VIX
+ *   fed_net_liq = WALCL/1000 - WTREGEN/1000 - RRPONTSYD (weekly sample)
  *
  * 10Y BEI stays on FRED T10YIE; it is deliberately not recomputed here.
  * Daily mode refreshes the current and previous Treasury year plus recent
  * NY Fed observations. --full backfills every source from 2008 onward.
  */
 import { createClient } from '@supabase/supabase-js'
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { loadEnvFile } from '../lib/env.mjs'
+
+export { loadEnvFile }
 import { pathToFileURL } from 'node:url'
 import * as XLSX from 'xlsx'
+import { incrementalUpsert } from '../lib/incremental-upsert.mjs'
+import { ensureNetworkProxy } from '../lib/net-proxy.mjs'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
 
 const HISTORY_START = '2008-01-01'
 const TREASURY_BASE =
-  'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv'
+  'https://home.treasury.gov/resource-center/data-chart-center/interest-rates'
+const TREASURY_TYPES = {
+  daily_treasury_yield_curve: {
+    archivePath: 'par-yield-curve-rates',
+    currentMonthPath: 'par-yield-curve',
+  },
+  daily_treasury_real_yield_curve: {
+    archivePath: 'par-real-yield-curve-rates',
+    currentMonthPath: 'par-real-yield-curve',
+  },
+}
 const NY_FED_BASE = 'https://markets.newyorkfed.org/api/rates'
 const ACM_URL =
   'https://www.newyorkfed.org/medialibrary/media/research/data_indicators/ACMTermPremium.xls'
@@ -50,6 +65,11 @@ const FRED = [
   ['BAMLH0A0HYM2', 'hy_oas'],
   ['BAMLC0A0CM', 'ig_oas'],
   ['IORB', 'iorb'],
+  // CQRI V1: Fed balance sheet, TGA, overnight reverse repo and USD/JPY.
+  ['WALCL', 'walcl'], // millions of USD, weekly (Wednesday)
+  ['WTREGEN', 'wdtgal'], // Treasury General Account, millions of USD, weekly
+  ['RRPONTSYD', 'rrpontsyd'], // overnight reverse repo, billions of USD, daily
+  ['DEXJPUS', 'usd_jpy'], // JPY per USD, daily
 ]
 
 // Cboe daily history file -> dashboard indicator_id.
@@ -255,6 +275,46 @@ const INDICATOR_META = [
     unit: 'pp',
     source_hint: '自建：HY OAS - IG OAS（FRED 公开窗口）',
   },
+  {
+    id: 'walcl',
+    name: '美联储总资产 WALCL',
+    category: 'liquidity',
+    frequency: 'week',
+    unit: '百万美元',
+    source_hint: 'FRED WALCL（周度，周三）',
+  },
+  {
+    id: 'wdtgal',
+    name: '财政部一般账户 TGA',
+    category: 'liquidity',
+    frequency: 'week',
+    unit: '百万美元',
+    source_hint: 'FRED WTREGEN（周度，周三）',
+  },
+  {
+    id: 'rrpontsyd',
+    name: '隔夜逆回购 RRP',
+    category: 'liquidity',
+    frequency: 'day',
+    unit: '十亿美元',
+    source_hint: 'FRED RRPONTSYD（日度）',
+  },
+  {
+    id: 'fed_net_liq',
+    name: '美联储净流动性',
+    category: 'liquidity',
+    frequency: 'week',
+    unit: '十亿美元',
+    source_hint: '自建：WALCL/1000 - WTREGEN/1000 - RRPONTSYD',
+  },
+  {
+    id: 'usd_jpy',
+    name: 'USD/JPY',
+    category: 'market',
+    frequency: 'day',
+    unit: 'JPY',
+    source_hint: 'FRED DEXJPUS（日本央行统计，日度）',
+  },
 ]
 
 const MONTHS = {
@@ -272,23 +332,6 @@ const MONTHS = {
   dec: '12',
 }
 
-export function loadEnvFile(dir = '.') {
-  const path = resolve(dir, '.env')
-  if (!existsSync(path)) return
-  const text = readFileSync(path, 'utf8')
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (!trimmed || trimmed.startsWith('#')) continue
-    const eq = trimmed.indexOf('=')
-    if (eq <= 0) continue
-    const key = trimmed.slice(0, eq).trim()
-    let value = trimmed.slice(eq + 1).trim()
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1)
-    }
-    if (process.env[key] == null || process.env[key] === '') process.env[key] = value
-  }
-}
 
 function isoDate(year, month, day) {
   return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
@@ -523,6 +566,40 @@ export function differenceSeries(left, right) {
   return out
 }
 
+
+/**
+ * Fed net liquidity in billions USD, sampled on WALCL's weekly dates:
+ *   WALCL / 1000 - WTREGEN / 1000 - RRPONTSYD
+ * FRED units are WALCL/WTREGEN in millions and RRPONTSYD in billions. Weekly
+ * balance-sheet/TGA observations are carried forward onto each WALCL date, and
+ * carry-forward RRP is taken as of that date. Sampling on weekly dates keeps
+ * repeated daily values out of the rolling percentiles.
+ */
+export function buildFedNetLiquidity(walcl = [], tga = [], rrp = []) {
+  const weekly = [...walcl].sort((a, b) => a.date.localeCompare(b.date))
+  const tgaRows = [...tga].sort((a, b) => a.date.localeCompare(b.date))
+  const rrpRows = [...rrp].sort((a, b) => a.date.localeCompare(b.date))
+  const out = []
+  let tgaIdx = 0
+  let rrpIdx = 0
+  let tgaLast = null
+  let rrpLast = null
+  for (const row of weekly) {
+    while (tgaIdx < tgaRows.length && tgaRows[tgaIdx].date <= row.date) {
+      tgaLast = tgaRows[tgaIdx].value
+      tgaIdx += 1
+    }
+    while (rrpIdx < rrpRows.length && rrpRows[rrpIdx].date <= row.date) {
+      rrpLast = rrpRows[rrpIdx].value
+      rrpIdx += 1
+    }
+    if (row.value == null || tgaLast == null || rrpLast == null) continue
+    const value = row.value / 1000 - tgaLast / 1000 - rrpLast
+    if (Number.isFinite(value)) out.push({ date: row.date, value: Number(value.toFixed(3)) })
+  }
+  return out
+}
+
 export function buildSpreads({
   dgs3m = [],
   dgs1 = [],
@@ -567,6 +644,10 @@ function seriesOhlcRows(indicatorId, rows) {
     }))
 }
 
+function errorMessage(err) {
+  return err instanceof Error ? err.message : String(err)
+}
+
 async function fetchText(url) {
   const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: '*/*' } })
   if (!res.ok) throw new Error(`http ${res.status} ${url}`)
@@ -591,70 +672,164 @@ function yearRange(from, to) {
   return years
 }
 
-function isoDaysAgo(days) {
-  const d = new Date()
+function isoDaysAgo(days, base = new Date()) {
+  const d = new Date(base.getTime())
   d.setUTCDate(d.getUTCDate() - days)
   return d.toISOString().slice(0, 10)
 }
 
-async function fetchTreasurySeries(type, specs, years) {
-  const all = []
-  for (const year of years) {
-    const url = `${TREASURY_BASE}/${year}/all?type=${type}&field_tdr_date_value=${year}&page&_format=csv`
-    const text = await fetchText(url)
-    const rows = parseTreasuryCsv(text)
-    all.push(...rows)
-    console.log(`treasury ${type} ${year} ${rows.length} rows`)
+/**
+ * Treasury publishes an annual archive CSV plus a "current month" CSV. The
+ * annual archive lags the current month by a few business days (and the old
+ * daily-treasury-rates.csv endpoint we used to call now 404s), so we always
+ * fetch both and let the current-month rows win on duplicate dates.
+ */
+export function mergeTreasuryRows(...rowSets) {
+  const byDate = new Map()
+  for (const rows of rowSets) {
+    for (const row of rows ?? []) {
+      if (!row?.date) continue
+      byDate.set(row.date, row)
+    }
   }
-  const out = {}
-  for (const [column, indicatorId] of specs) {
-    out[indicatorId] = since(extractTreasuryColumn(all, column))
-  }
-  return out
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
 
-async function fetchNyFedRates(startDate, endDate) {
+/**
+ * Treasury CSV is fetched one calendar year at a time. A single bad year must
+ * not sink the whole curve, so failures are recorded and the loop continues.
+ * Core failures (no usable rows, or a configured tenor column coming back
+ * empty) surface as status 'error' so the orchestrator can fail loudly.
+ */
+async function fetchTreasurySeries(type, specs, years, { logger, failedSources, now = new Date() }) {
+  const cfg = TREASURY_TYPES[type]
+  if (!cfg) throw new Error(`unknown treasury type ${type}`)
+
+  const archiveSets = []
+  let archiveSuccess = 0
+  let archiveFailed = 0
+  for (const year of years) {
+    const url = `${TREASURY_BASE}/daily-treasury-rate-archives/${cfg.archivePath}-${year}.csv`
+    try {
+      const rows = parseTreasuryCsv(await fetchText(url))
+      if (!rows.length) throw new Error('no rows parsed')
+      archiveSets.push(rows)
+      archiveSuccess += 1
+      logger.log(`treasury ${type} ${year} ${rows.length} rows`)
+    } catch (err) {
+      archiveFailed += 1
+      const message = errorMessage(err)
+      failedSources.push({ name: `treasury:${type}:${year}`, reason: message })
+      logger.warn(`treasury ${type} ${year} failed: ${message}`)
+    }
+  }
+
+  let currentMonthRows = []
+  if (years.includes(now.getUTCFullYear())) {
+    const url = `${TREASURY_BASE}/current-month/${cfg.currentMonthPath}/csv/current-month.csv`
+    try {
+      const rows = parseTreasuryCsv(await fetchText(url))
+      if (!rows.length) throw new Error('no rows parsed')
+      currentMonthRows = rows
+      logger.log(`treasury ${type} current-month ${rows.length} rows`)
+    } catch (err) {
+      const message = errorMessage(err)
+      failedSources.push({ name: `treasury:${type}:current-month`, reason: message })
+      logger.warn(`treasury ${type} current-month failed: ${message}`)
+    }
+  }
+
+  const merged = mergeTreasuryRows(...archiveSets, currentMonthRows)
+  const series = {}
+  const missingColumns = []
+  for (const [column, indicatorId] of specs) {
+    const values = since(extractTreasuryColumn(merged, column))
+    series[indicatorId] = values
+    if (!values.length) missingColumns.push(column)
+  }
+
+  const noSource = archiveSuccess === 0 && currentMonthRows.length === 0
+  if (noSource) {
+    logger.error(`treasury ${type} has no usable source rows`)
+    failedSources.push({ name: `treasury:${type}`, reason: 'no usable source rows' })
+  }
+  for (const column of missingColumns) {
+    logger.error(`treasury ${type} column "${column}" produced no values`)
+    failedSources.push({ name: `treasury:${type}:column:${column}`, reason: 'no values' })
+  }
+
+  const status = noSource || missingColumns.length ? 'error' : 'ok'
+  return {
+    series,
+    status,
+    rows: merged.length,
+    missingColumns,
+    archiveSuccess,
+    archiveFailed,
+    currentMonthRows: currentMonthRows.length,
+  }
+}
+
+async function fetchNyFedRates(startDate, endDate, { logger, failedSources }) {
   const out = {}
   for (const [path, indicatorId] of NY_FED_RATES) {
-    const query = new URLSearchParams({ startDate, endDate })
-    const json = await fetchJson(`${NY_FED_BASE}/${path}/search.json?${query}`)
-    out[indicatorId] = since(parseNyFedRates(json))
-    console.log(`nyfed ${indicatorId} ${out[indicatorId].length} rows`)
+    try {
+      const query = new URLSearchParams({ startDate, endDate })
+      const json = await fetchJson(`${NY_FED_BASE}/${path}/search.json?${query}`)
+      out[indicatorId] = since(parseNyFedRates(json))
+      logger.log(`nyfed ${indicatorId} ${out[indicatorId].length} rows`)
+    } catch (err) {
+      const message = errorMessage(err)
+      out[indicatorId] = []
+      failedSources.push({ name: `nyfed:${indicatorId}`, reason: message })
+      logger.warn(`nyfed ${indicatorId} failed: ${message}`)
+    }
   }
   return out
 }
 
-async function fetchFredSeries() {
+async function fetchFredSeries({ logger, failedSources }) {
   const out = new Map()
   for (const [seriesId, indicatorId] of FRED) {
     try {
       const text = await fetchText(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${seriesId}`)
       out.set(indicatorId, parseFredCsv(text))
-      console.log(`fred ${seriesId} -> ${indicatorId} ${out.get(indicatorId).length} rows`)
+      logger.log(`fred ${seriesId} -> ${indicatorId} ${out.get(indicatorId).length} rows`)
     } catch (err) {
-      console.warn(`fred ${seriesId} failed: ${err instanceof Error ? err.message : err}`)
+      const message = errorMessage(err)
+      failedSources.push({ name: `fred:${seriesId}`, reason: message })
+      logger.warn(`fred ${seriesId} failed: ${message}`)
       out.set(indicatorId, [])
     }
   }
   return out
 }
 
-async function fetchAcmRows() {
-  const buffer = await fetchBuffer(ACM_URL)
-  const rows = parseAcmWorkbook(buffer)
-  console.log(`nyfed acmtp10 ${rows.length} rows`)
-  return since(rows)
+async function fetchAcmRows({ logger, failedSources }) {
+  try {
+    const buffer = await fetchBuffer(ACM_URL)
+    const rows = parseAcmWorkbook(buffer)
+    logger.log(`nyfed acmtp10 ${rows.length} rows`)
+    return since(rows)
+  } catch (err) {
+    const message = errorMessage(err)
+    failedSources.push({ name: 'nyfed:acmtp10', reason: message })
+    logger.warn(`nyfed acmtp10 failed: ${message}`)
+    return []
+  }
 }
 
-async function fetchCboe() {
+async function fetchCboe({ logger, failedSources }) {
   const ohlc = new Map()
   for (const [file, indicatorId] of CBOE_OHLC) {
     try {
       const text = await fetchText(`https://cdn.cboe.com/api/global/us_indices/daily_prices/${file}`)
       ohlc.set(indicatorId, parseOhlcCsv(text))
-      console.log(`cboe ${file} -> ${indicatorId} ${ohlc.get(indicatorId).length} rows`)
+      logger.log(`cboe ${file} -> ${indicatorId} ${ohlc.get(indicatorId).length} rows`)
     } catch (err) {
-      console.warn(`cboe ${file} failed: ${err instanceof Error ? err.message : err}`)
+      const message = errorMessage(err)
+      failedSources.push({ name: `cboe:${file}`, reason: message })
+      logger.warn(`cboe ${file} failed: ${message}`)
       ohlc.set(indicatorId, [])
     }
   }
@@ -663,72 +838,122 @@ async function fetchCboe() {
     try {
       const text = await fetchText(`https://cdn.cboe.com/api/global/us_indices/daily_prices/${file}`)
       close.set(indicatorId, parseCloseCsv(text))
-      console.log(`cboe ${file} -> ${indicatorId} ${close.get(indicatorId).length} rows`)
+      logger.log(`cboe ${file} -> ${indicatorId} ${close.get(indicatorId).length} rows`)
     } catch (err) {
-      console.warn(`cboe ${file} failed: ${err instanceof Error ? err.message : err}`)
+      const message = errorMessage(err)
+      failedSources.push({ name: `cboe:${file}`, reason: message })
+      logger.warn(`cboe ${file} failed: ${message}`)
       close.set(indicatorId, [])
     }
   }
   return { ohlc, close }
 }
 
-async function fetchBtc() {
+async function fetchBtc({ logger, failedSources }) {
+  // Primary: OKX BTC-USDT daily candles (real OHLC). OKX is blocked on some
+  // networks, so on failure fall back to FRED CBBTCUSD (Coinbase Bitcoin, close
+  // only, 2014+) which stays reachable and keeps the btc series fresh.
   try {
     const json = await fetchJson(
       'https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1D&limit=300',
     )
     const rows = parseOkxCandles(json)
-    console.log(`okx BTC-USDT ${rows.length} rows`)
-    return rows
+    if (rows.length) {
+      logger.log(`okx BTC-USDT ${rows.length} rows`)
+      return rows
+    }
+    logger.warn('okx BTC-USDT returned no rows; trying FRED CBBTCUSD fallback')
   } catch (err) {
-    console.warn(`okx BTC-USDT failed: ${err instanceof Error ? err.message : err}`)
+    logger.warn(`okx BTC-USDT failed: ${errorMessage(err)}; trying FRED CBBTCUSD fallback`)
+  }
+  try {
+    const text = await fetchText('https://fred.stlouisfed.org/graph/fredgraph.csv?id=CBBTCUSD')
+    const rows = parseFredCsv(text).map((r) => ({
+      date: r.date,
+      open: null,
+      high: null,
+      low: null,
+      close: r.value,
+    }))
+    if (!rows.length) throw new Error('empty FRED CBBTCUSD series')
+    logger.log(`fred CBBTCUSD ${rows.length} rows (close-only fallback)`)
+    return rows.slice(-300)
+  } catch (err) {
+    const message = errorMessage(err)
+    failedSources.push({ name: 'btc', reason: `okx and FRED fallback failed: ${message}` })
+    logger.warn(`btc failed (okx + FRED fallback): ${message}`)
     return []
   }
 }
 
-async function upsertBatches(supabase, table, rows, onConflict) {
-  const batch = 400
-  for (let i = 0; i < rows.length; i += batch) {
-    const chunk = rows.slice(i, i + batch)
-    const { error } = await supabase.from(table).upsert(chunk, { onConflict })
-    if (error) throw new Error(`${table}: ${error.message}`)
-  }
-  console.log(`upserted ${table} ${rows.length}`)
+async function upsertBatches(supabase, table, rows, onConflict, logger, options = {}) {
+  return incrementalUpsert(supabase, {
+    table,
+    rows,
+    onConflict,
+    logger,
+    ignoreDuplicates: options.ignoreDuplicates === true,
+  })
 }
 
-async function ensureIndicators(supabase) {
+async function ensureIndicators(supabase, logger) {
   const { error } = await supabase.from('indicators').upsert(INDICATOR_META, { onConflict: 'id' })
   if (error) throw new Error(`indicators: ${error.message}`)
-  console.log(`upserted indicators ${INDICATOR_META.length}`)
+  logger.log(`upserted indicators ${INDICATOR_META.length}`)
 }
 
-async function main() {
-  const dryRun = process.argv.includes('--dry-run')
-  const full = process.argv.includes('--full')
+export function resolveSupabaseClient() {
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY
-  if (!dryRun && (!url || !key)) {
-    console.error('Need SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY')
-    process.exit(1)
+  if (!url || !key) {
+    throw new Error('Need SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY')
   }
+  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
+}
 
-  const now = new Date()
+/**
+ * Fetch every HTTP source and (unless dryRun) upsert into series_1y /
+ * series_ohlc. Never throws for a single failed source; the caller inspects
+ * `failedSources` and `status`.
+ */
+export async function syncHttp({
+  dryRun = false,
+  full = false,
+  logger = console,
+  supabase: injectedSupabase = null,
+  now = new Date(),
+} = {}) {
+  const started = Date.now()
+  const failedSources = []
+
   const currentYear = now.getUTCFullYear()
   const years = full ? yearRange(2008, currentYear) : yearRange(currentYear - 1, currentYear)
-  const nyFedStart = full ? HISTORY_START : isoDaysAgo(45)
+  const nyFedStart = full ? HISTORY_START : isoDaysAgo(45, now)
   const endDate = now.toISOString().slice(0, 10)
 
-  const treasuryPar = await fetchTreasurySeries('daily_treasury_yield_curve', TREASURY_PAR, years)
-  const treasuryReal = await fetchTreasurySeries(
+  const treasuryParResult = await fetchTreasurySeries(
+    'daily_treasury_yield_curve',
+    TREASURY_PAR,
+    years,
+    { logger, failedSources, now },
+  )
+  const treasuryRealResult = await fetchTreasurySeries(
     'daily_treasury_real_yield_curve',
     TREASURY_REAL,
     years,
+    { logger, failedSources, now },
   )
-  const nyFed = await fetchNyFedRates(nyFedStart, endDate)
-  const fredRows = await fetchFredSeries()
-  const acmtp10 = await fetchAcmRows()
-  const cboe = await fetchCboe()
-  const btcRows = await fetchBtc()
+  const treasuryPar = treasuryParResult.series
+  const treasuryReal = treasuryRealResult.series
+  const treasuryStatus =
+    treasuryParResult.status === 'error' || treasuryRealResult.status === 'error'
+      ? 'error'
+      : 'ok'
+  const nyFed = await fetchNyFedRates(nyFedStart, endDate, { logger, failedSources })
+  const fredRows = await fetchFredSeries({ logger, failedSources })
+  const acmtp10 = await fetchAcmRows({ logger, failedSources })
+  const cboe = await fetchCboe({ logger, failedSources })
+  const btcRows = await fetchBtc({ logger, failedSources })
 
   const hyOas = since(fredRows.get('hy_oas') ?? [])
   const igOas = since(fredRows.get('ig_oas') ?? [])
@@ -736,12 +961,12 @@ async function main() {
   const t10yie = fredRows.get('t10yie') ?? []
   const t5yie = fredRows.get('t5yie') ?? []
   if (hyOas[0]?.date && hyOas[0].date > HISTORY_START) {
-    console.warn(
+    logger.warn(
       `fred hy_oas starts ${hyOas[0].date}; FRED currently exposes this series only from 2023-11-27`,
     )
   }
   if (igOas[0]?.date && igOas[0].date > HISTORY_START) {
-    console.warn(
+    logger.warn(
       `fred ig_oas starts ${igOas[0].date}; FRED currently exposes this series only from 2023-11-27`,
     )
   }
@@ -759,6 +984,12 @@ async function main() {
     iorb,
   })
 
+  const walcl = since(fredRows.get('walcl') ?? [])
+  const wdtgal = since(fredRows.get('wdtgal') ?? [])
+  const rrpontsyd = since(fredRows.get('rrpontsyd') ?? [])
+  const usdJpy = fredRows.get('usd_jpy') ?? []
+  const fedNetLiq = buildFedNetLiquidity(walcl, wdtgal, rrpontsyd)
+
   const vixeq = cboe.close.get('vixeq') ?? []
   const vix = cboe.ohlc.get('vix_cboe') ?? []
   const vixeqVixRatio = []
@@ -766,10 +997,7 @@ async function main() {
   for (const row of vixeq) {
     const close = vixByDate.get(row.date)
     if (close) {
-      vixeqVixRatio.push({
-        date: row.date,
-        value: Number((row.value / close).toFixed(6)),
-      })
+      vixeqVixRatio.push({ date: row.date, value: Number((row.value / close).toFixed(6)) })
     }
   }
 
@@ -801,14 +1029,23 @@ async function main() {
     ...series1yRows('dspx', cboe.close.get('dspx') ?? []),
     ...series1yRows('btc', btcRows.map((r) => ({ date: r.date, value: r.close }))),
     ...series1yRows('vixeq_vix_ratio', vixeqVixRatio),
+    ...series1yRows('walcl', walcl),
+    ...series1yRows('wdtgal', wdtgal),
+    ...series1yRows('rrpontsyd', rrpontsyd),
+    ...series1yRows('fed_net_liq', fedNetLiq),
+    ...series1yRows('usd_jpy', usdJpy),
   ]
-
   const seriesOhlc = [...seriesOhlcRows('btc', btcRows)]
 
+  const latestDate =
+    [...series1y.map((r) => r.date), ...seriesOhlc.map((r) => r.date)].sort().at(-1) ?? null
+  const status =
+    treasuryStatus === 'error' ? 'error' : failedSources.length ? 'partial' : 'ok'
+  const rows = series1y.length + seriesOhlc.length
+
   if (dryRun) {
-    const latest = (rows) => (rows.length ? rows.map((r) => r.date).sort().at(-1) : 'none')
-    console.log(`dry-run mode=${full ? 'full' : 'incremental'} years=${years.join(',')}`)
-    for (const [id, rows] of [
+    logger.log(`dry-run mode=${full ? 'full' : 'incremental'} years=${years.join(',')}`)
+    for (const [id, series] of [
       ['dgs3m', treasuryPar.dgs3m],
       ['dgs1', treasuryPar.dgs1],
       ['dgs2', treasuryPar.dgs2],
@@ -831,25 +1068,53 @@ async function main() {
       ['hy_ig', spreads.hy_ig],
       ['t10yie', t10yie],
       ['t5yie', t5yie],
+      ['walcl', walcl],
+      ['wdtgal', wdtgal],
+      ['rrpontsyd', rrpontsyd],
+      ['fed_net_liq', fedNetLiq],
+      ['usd_jpy', usdJpy],
     ]) {
-      console.log(`dry-run ${id} latest=${latest(rows)} n=${rows.length}`)
+      logger.log(`dry-run ${id} latest=${series.at(-1)?.date ?? 'none'} n=${series.length}`)
     }
-    process.exit(0)
+    logger.log(
+      `dry-run rows series_1y=${series1y.length} series_ohlc=${seriesOhlc.length} latest=${latestDate ?? 'none'} treasury=${treasuryStatus} failed=${failedSources.length}`,
+    )
+    return { status, rows, latestDate, durationMs: Date.now() - started, failedSources, series1y: series1y.length, seriesOhlc: seriesOhlc.length }
   }
 
-  const supabase = createClient(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
+  const supabase = injectedSupabase ?? resolveSupabaseClient()
+  await ensureIndicators(supabase, logger)
+  await upsertBatches(supabase, 'series_1y', series1y, 'indicator_id,date', logger)
+  // The FRED CBBTCUSD fallback is close-only. Use insert-if-absent so these
+  // rows keep the btc series fresh without nulling OKX's real OHLC history.
+  const btcCloseOnly = btcRows.length > 0 && btcRows.every((r) => r.open == null)
+  if (btcCloseOnly && seriesOhlc.length) {
+    logger.log('btc close-only fallback: inserting missing dates without overwriting OHLC')
+  }
+  await upsertBatches(supabase, 'series_ohlc', seriesOhlc, 'indicator_id,date', logger, {
+    ignoreDuplicates: btcCloseOnly,
   })
-  await ensureIndicators(supabase)
-  await upsertBatches(supabase, 'series_1y', series1y, 'indicator_id,date')
-  await upsertBatches(supabase, 'series_ohlc', seriesOhlc, 'indicator_id,date')
-  console.log('http sync complete')
+  logger.log(`http sync complete rows=${rows} latest=${latestDate ?? 'none'}`)
+
+  return { status, rows, latestDate, durationMs: Date.now() - started, failedSources, series1y: series1y.length, seriesOhlc: seriesOhlc.length }
 }
 
-loadEnvFile()
+async function main() {
+  const argv = process.argv.slice(2)
+  loadEnvFile()
+  ensureNetworkProxy(import.meta.url)
+  const result = await syncHttp({
+    dryRun: argv.includes('--dry-run'),
+    full: argv.includes('--full'),
+  })
+  console.log(JSON.stringify(result))
+  if (result.status === 'error') process.exitCode = 1
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((err) => {
     console.error(err instanceof Error ? err.message : err)
-    process.exit(1)
+    process.exitCode = 1
   })
 }
+
