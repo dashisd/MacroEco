@@ -4,6 +4,7 @@ import type { useEtfData } from '../hooks/useEtfData'
 import { MACRO_TOGGLE_PRESET_IDS } from '../lib/categories'
 import { daysAgoIso } from '../lib/format'
 import { ETF_TOGGLE_ORDER, etfPriceIndicators } from '../lib/etf'
+import { latestObservationByIndicator, resolveLatestReading } from '../lib/observations'
 import { seriesDisplayName } from '../types/database'
 import { SeriesChart } from './SeriesChart'
 import { SeriesDetailModal } from './SeriesDetailModal'
@@ -29,19 +30,10 @@ export function MarketPage({ d, etf, onFocusIndicator }: Props) {
   }, [modal, ensureOhlc])
 
   const visibleObs = useMemo(() => {
-    const best = new Map<string, (typeof d.observations)[number]>()
-    for (const o of d.observations) {
-      if (o.data_quality === 'NA' || o.actual == null) continue
-      const prev = best.get(o.indicator_id)
-      if (!prev) {
-        best.set(o.indicator_id, o)
-        continue
-      }
-      const newer =
-        o.as_of > prev.as_of || (o.as_of === prev.as_of && (o.id ?? 0) > (prev.id ?? 0))
-      if (newer) best.set(o.indicator_id, o)
-    }
-    return best
+    const latest = latestObservationByIndicator(d.observations, {
+      requireValue: true,
+    })
+    return new Map(latest.map((o) => [o.indicator_id, o]))
   }, [d.observations])
 
   const indById = useMemo(() => {
@@ -118,6 +110,7 @@ export function MarketPage({ d, etf, onFocusIndicator }: Props) {
         enabledIds={d.enabledSeries}
         indicators={chartIndicators}
         rangeDays={d.rangeDays}
+        hasTenYearData={d.hasTenYearData}
         focusedId={d.focusedIndicatorId}
         activePresetId={d.activePresetId}
         presetIds={MACRO_TOGGLE_PRESET_IDS}
@@ -131,17 +124,10 @@ export function MarketPage({ d, etf, onFocusIndicator }: Props) {
         series={chartSeries}
         enabledIds={d.enabledSeries}
         indicators={chartIndicators}
+        rangeDays={d.rangeDays}
         focusedId={d.focusedIndicatorId}
         loading={d.loading}
-        onSeriesFocus={(id) => {
-          d.setFocusedIndicatorId(id)
-          if (id) {
-            const match = d.notes.find((n) => n.indicator_id === id)
-            d.setSelectedNoteId(match?.id ?? null)
-          } else {
-            d.setSelectedNoteId(null)
-          }
-        }}
+        onSeriesFocus={d.setFocusedIndicatorId}
       />
 
       {macroModalId ? (
@@ -154,7 +140,7 @@ export function MarketPage({ d, etf, onFocusIndicator }: Props) {
           ohlc={macroOhlc}
           ohlcLoading={macroOhlcLoading}
           series={d.series}
-          lastValue={macroObs?.actual ?? null}
+          lastValue={macroObs ? resolveLatestReading(macroObs, d.series).value : null}
         />
       ) : null}
 

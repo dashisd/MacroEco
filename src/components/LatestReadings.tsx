@@ -5,6 +5,12 @@ import {
   READING_GROUPS,
   READING_ITEM_ORDER,
 } from '../lib/categories'
+import {
+  formatReadingValue,
+  latestObservationByIndicator,
+  resolveLatestReading,
+  seriesByIndicator,
+} from '../lib/observations'
 import { SparklineCard } from './SparklineCard'
 import { SeriesDetailModal } from './SeriesDetailModal'
 
@@ -15,6 +21,8 @@ interface Props {
   ohlcById: Record<string, OhlcBar[]>
   ohlcLoadingId: string | null
   ensureOhlc: (indicatorId: string) => Promise<void>
+  /** Latest business date across the dashboard payload. */
+  latestDataDate?: string | null
   reportDate: string | null
   loading?: boolean
   focusedId: string | null
@@ -25,16 +33,6 @@ interface Props {
   excludeIndicatorIds?: readonly string[]
 }
 
-function formatActual(obs: Observation): string {
-  if (obs.data_quality === 'NA' || obs.actual == null) return 'NA'
-  const n = obs.actual
-  const abs = Math.abs(n)
-  if (abs >= 1e12) return `${(n / 1e12).toFixed(2)}T`
-  if (abs >= 1e9) return `${(n / 1e9).toFixed(2)}B`
-  if (abs >= 1e6) return `${(n / 1e6).toFixed(2)}M`
-  if (Number.isInteger(n)) return String(n)
-  return n.toFixed(Math.abs(n) >= 100 ? 1 : 2)
-}
 
 function chunkRows<T>(items: T[], size: number): T[][] {
   const rows: T[][] = []
@@ -94,6 +92,7 @@ export function LatestReadings({
   ohlcById,
   ohlcLoadingId,
   ensureOhlc,
+  latestDataDate,
   reportDate,
   loading,
   focusedId,
@@ -121,23 +120,9 @@ export function LatestReadings({
     const excluded = new Set(excludeKey ? excludeKey.split(',') : [])
     const filtered = observations.filter(
       (o) =>
-        o.data_quality !== 'NA' &&
-        o.actual != null &&
-        !HIDDEN_READING_IDS.has(o.indicator_id) &&
-        !excluded.has(o.indicator_id),
+        !HIDDEN_READING_IDS.has(o.indicator_id) && !excluded.has(o.indicator_id),
     )
-    const best = new Map<string, Observation>()
-    for (const o of filtered) {
-      const prev = best.get(o.indicator_id)
-      if (!prev) {
-        best.set(o.indicator_id, o)
-        continue
-      }
-      const newer =
-        o.as_of > prev.as_of || (o.as_of === prev.as_of && (o.id ?? 0) > (prev.id ?? 0))
-      if (newer) best.set(o.indicator_id, o)
-    }
-    return [...best.values()]
+    return latestObservationByIndicator(filtered, { requireValue: true })
   }, [observations, excludeKey])
 
   const grouped = useMemo(() => {
@@ -183,7 +168,7 @@ export function LatestReadings({
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-medium text-slate-200">最新读数</h2>
         <p className="text-xs text-slate-500">
-          as_of {reportDate ?? '—'} · observations 快照
+          数据截至 {latestDataDate ?? '—'} · 报告快照 as_of {reportDate ?? '—'}
         </p>
       </div>
 
@@ -223,8 +208,12 @@ export function LatestReadings({
                       {row.map((o) => {
                         const ind = indMap.get(o.indicator_id)
                         const active = focusedId === o.indicator_id
-                        const isNa =
-                          o.data_quality === 'NA' || o.actual == null
+                        const reading = resolveLatestReading(
+                          o,
+                          seriesByIndicator(series).get(o.indicator_id) ?? [],
+                          o.indicator_id,
+                        )
+                        const isNa = reading.value == null
                         const useSpark =
                           chartGroup && SPARKLINE_PILOT_IDS.has(o.indicator_id)
 
@@ -264,9 +253,9 @@ export function LatestReadings({
                                 <span className="block truncate text-xs text-slate-300">
                                   {ind?.name ?? o.indicator_id}
                                 </span>
-                                {o.reference_period ? (
+                                {reading.date ? (
                                   <span className="text-[10px] text-slate-600">
-                                    {o.reference_period}
+                                    {reading.date}
                                   </span>
                                 ) : null}
                               </span>
@@ -275,7 +264,7 @@ export function LatestReadings({
                                   isNa ? 'text-slate-500' : 'text-slate-100'
                                 }`}
                               >
-                                {formatActual(o)}
+                                {formatReadingValue(reading.value)}
                                 {!isNa && (o.unit || ind?.unit) ? (
                                   <span className="ml-1 text-[10px] font-sans text-slate-500">
                                     {o.unit || ind?.unit}
@@ -305,7 +294,15 @@ export function LatestReadings({
           ohlc={modalOhlc}
           ohlcLoading={modalOhlcLoading}
           series={series}
-          lastValue={modalObs?.actual ?? null}
+          lastValue={
+            modalObs
+              ? resolveLatestReading(
+                  modalObs,
+                  seriesByIndicator(series).get(modalObs.indicator_id) ?? [],
+                  modalObs.indicator_id,
+                ).value
+              : null
+          }
         />
       ) : null}
     </section>

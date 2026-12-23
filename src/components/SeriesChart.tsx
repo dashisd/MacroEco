@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
-import ReactECharts from 'echarts-for-react'
+import { useCallback, useMemo, useState } from 'react'
+import { ThemedChart } from './ThemedChart'
 import type { EChartsOption } from 'echarts'
 import { assignYAxes, scaledAxisWindows, type AxisExtent } from '../lib/chartAxes'
+import { seriesRangeTitle } from '../lib/format'
 import type { Indicator, SeriesPoint } from '../types/database'
 import { SERIES_COLORS, SERIES_COLOR_FALLBACK, seriesDisplayName } from '../types/database'
 
@@ -9,6 +10,8 @@ interface Props {
   series: SeriesPoint[]
   enabledIds: string[]
   indicators: Indicator[]
+  /** Active lookback window in days, used for the chart title. */
+  rangeDays: number
   focusedId: string | null
   loading: boolean
   asideHint?: string
@@ -193,28 +196,47 @@ export function SeriesChart({
   series,
   enabledIds,
   indicators,
+  rangeDays,
   focusedId,
   loading,
   asideHint = '点击图例聚焦一条序列',
   emptyHint = '`series_1y` 尚为空。日更写入后，默认展示 S&P 500、NASDAQ、道琼斯与 10Y–2Y。当前已通过只读密钥连上 Supabase。',
   onSeriesFocus,
 }: Props) {
-  const nameOf = (id: string) =>
-    seriesDisplayName(id, indicators.find((i) => i.id === id)?.name)
-  const unitOf = (id: string) => indicators.find((i) => i.id === id)?.unit ?? null
+  const indicatorById = useMemo(() => {
+    const map = new Map<string, Indicator>()
+    for (const item of indicators) map.set(item.id, item)
+    return map
+  }, [indicators])
+  const nameOf = useCallback(
+    (id: string) => seriesDisplayName(id, indicatorById.get(id)?.name),
+    [indicatorById],
+  )
+  const unitOf = useCallback(
+    (id: string) => indicatorById.get(id)?.unit ?? null,
+    [indicatorById],
+  )
   const [yScaleMode, setYScaleMode] = useState<'auto' | 'scaled'>('auto')
 
   const chart = useMemo(() => {
-    const ids = enabledIds.filter((id) =>
-      series.some((s) => s.indicator_id === id),
-    )
+    // One grouping pass over the series. Previously every enabled id did a
+    // full scan (series.some / series.filter) and ids.includes() ran inside the
+    // per-point loop → O(ids × points).
+    const pointsById = new Map<string, SeriesPoint[]>()
+    for (const point of series) {
+      const list = pointsById.get(point.indicator_id)
+      if (list) list.push(point)
+      else pointsById.set(point.indicator_id, [point])
+    }
+    const ids = enabledIds.filter((id) => pointsById.has(id))
+    const idSet = new Set(ids)
     const colorMap = resolveSeriesColors(ids)
     const colorOf = (id: string) => colorMap.get(id) ?? '#94a3b8'
     const dashMap = resolveLineDashes(ids, colorOf)
 
     const dateSet = new Set<string>()
     for (const p of series) {
-      if (ids.includes(p.indicator_id) && p.value != null && !isWeekend(p.date)) {
+      if (idSet.has(p.indicator_id) && p.value != null && !isWeekend(p.date)) {
         dateSet.add(p.date)
       }
     }
@@ -223,9 +245,7 @@ export function SeriesChart({
     const dataById = new Map<string, (number | null)[]>()
     for (const id of ids) {
       const byDate = new Map(
-        series
-          .filter((s) => s.indicator_id === id)
-          .map((s) => [s.date, s.value]),
+        (pointsById.get(id) ?? []).map((s) => [s.date, s.value]),
       )
       dataById.set(
         id,
@@ -480,16 +500,19 @@ export function SeriesChart({
       series: echartsSeries,
     }
     return { option, axisCount }
-  }, [series, enabledIds, indicators, focusedId, yScaleMode])
+  }, [series, enabledIds, nameOf, unitOf, focusedId, yScaleMode])
 
+  const enabledIdSet = useMemo(() => new Set(enabledIds), [enabledIds])
   const hasData = series.some(
-    (s) => enabledIds.includes(s.indicator_id) && s.value != null,
+    (s) => enabledIdSet.has(s.indicator_id) && s.value != null,
   )
 
   return (
     <div className="flex min-h-[360px] flex-1 flex-col rounded-2xl border border-slate-800 bg-slate-900/50 p-3 sm:p-4">
       <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="text-sm font-medium text-slate-200">近5年多项数据同框</h2>
+        <h2 className="text-sm font-medium text-slate-200">
+          {seriesRangeTitle(rangeDays)}多项数据同框
+        </h2>
         {focusedId ? (
           <button
             type="button"
@@ -514,7 +537,7 @@ export function SeriesChart({
         </div>
       ) : (
         <div className="relative">
-        <ReactECharts
+        <ThemedChart
           option={chart.option}
           style={{ height: 420, width: '100%' }}
           notMerge

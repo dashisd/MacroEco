@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import type { useEtfData } from '../hooks/useEtfData'
 import type { Indicator, Observation, SeriesPoint } from '../types/database'
+import { latestObservationByIndicator, latestSeriesPoint } from '../lib/observations'
 import {
   DEFAULT_SERIES_IDS,
   EMERGING_MARKET_IDS,
@@ -122,7 +123,7 @@ const TABS: { id: string; label: string; slots: Slot[] }[] = [
   },
 ]
 
-function hasPrint(observation: Observation | undefined): observation is Observation {
+function hasObservationRead(observation: Observation | undefined): observation is Observation {
   return observation != null && observation.data_quality !== 'NA' && observation.actual != null
 }
 
@@ -152,7 +153,9 @@ export function MarketDataSection({
   const [tabId, setTabId] = useState(TABS[0]!.id)
   const tab = TABS.find((item) => item.id === tabId) ?? TABS[0]!
 
-  const obsById = new Map(observations.map((o) => [o.indicator_id, o]))
+  const obsById = new Map(
+    latestObservationByIndicator(observations).map((o) => [o.indicator_id, o]),
+  )
   const indById = new Map(indicators.map((i) => [i.id, i]))
   const etfByTicker = new Map(
     etf.groups.flatMap((group) => group.cards.map((card) => [card.ticker, card] as const)),
@@ -166,7 +169,7 @@ export function MarketDataSection({
       const observation = obsById.get(slot.id)
       const ind = indById.get(slot.id)
       const name = seriesDisplayName(slot.id, ind?.name)
-      if (!hasPrint(observation)) {
+      if (!hasObservationRead(observation) && latestSeriesPoint(series, slot.id) == null) {
         // 大盘 waits for the first payload instead of flashing four NA cards.
         if (!EMPTY_WHEN_MISSING.has(slot.id) || (tab.id === 'benchmarks' && loading)) continue
         items.push({
@@ -190,9 +193,9 @@ export function MarketDataSection({
           <SparklineCard
             indicatorId={slot.id}
             name={name}
-            observation={observation}
+            observation={observation ?? null}
             series={series}
-            unit={observation.unit || ind?.unit}
+            unit={observation?.unit || ind?.unit}
             active={focusedId === slot.id || activeId === slot.id}
             onOpen={() => onOpenMacro(slot.id)}
           />
@@ -202,7 +205,7 @@ export function MarketDataSection({
     }
 
     const card = etfByTicker.get(slot.ticker)
-    if (!card || !hasPrint(card.observation)) continue
+    if (!card || !hasObservationRead(card.observation)) continue
     items.push({
       key: slot.ticker,
       node: (

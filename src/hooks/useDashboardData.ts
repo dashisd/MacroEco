@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase, supabaseConfigured } from '../lib/supabase'
-import { daysAgoIso } from '../lib/format'
+import { daysAgoIso, TEN_YEAR_RANGE_DAYS } from '../lib/format'
 import type {
-  EventFeedback,
   Indicator,
   Observation,
   ReportMeta,
-  ReportNote,
   SeriesPoint,
   OhlcBar,
   WindowLabel,
@@ -14,6 +12,8 @@ import type {
 import { DEFAULT_SERIES_IDS, EMERGING_MARKET_IDS } from '../types/database'
 import { SERIES_PRESETS } from '../lib/categories'
 import { ETF_TICKER_SET } from '../lib/etf'
+import { observationDataDate } from '../lib/observations'
+import { fetchSeriesByIds } from '../lib/seriesRepo'
 
 /** Sparkline pilots — always included in series_1y fetch (~5Y closes; cards slice 1Y). */
 export const SPARKLINE_PILOT_IDS = [
@@ -62,35 +62,19 @@ export const OHLC_LAZY_IDS = new Set([
   'btc',
 ])
 
-const SERIES_PAGE = 1000
 const OHLC_PAGE = 1000
 
-async function fetchSeriesForIds(
-  ids: string[],
-  since: string,
-): Promise<SeriesPoint[]> {
-  if (!ids.length) return []
-  const chunks = await Promise.all(
-    ids.map(async (id) => {
-      const rows: SeriesPoint[] = []
-      for (let from = 0; ; from += SERIES_PAGE) {
-        const page = await supabase
-          .from('series_1y')
-          .select('indicator_id,date,value')
-          .eq('indicator_id', id)
-          .gte('date', since)
-          .order('date', { ascending: true })
-          .range(from, from + SERIES_PAGE - 1)
-        if (page.error) throw page.error
-        const chunk = (page.data ?? []) as SeriesPoint[]
-        rows.push(...chunk)
-        if (chunk.length < SERIES_PAGE) break
-        if (from + SERIES_PAGE > 20000) break
-      }
-      return rows
-    }),
-  )
-  return chunks.flat()
+/** Dashboard macro ids used for series rendering and 10Y history probing. */
+function collectDashboardSeriesIds(extraIds: readonly string[] = []): string[] {
+  const presetIds = SERIES_PRESETS.flatMap((p) => p.ids)
+  return [
+    ...new Set<string>([
+      ...SPARKLINE_PILOT_IDS,
+      ...DEFAULT_SERIES_IDS,
+      ...extraIds,
+      ...presetIds,
+    ]),
+  ].filter((id) => !ETF_TICKER_SET.has(id))
 }
 
 async function fetchOhlcForId(id: string, since: string): Promise<OhlcBar[]> {
@@ -112,61 +96,33 @@ async function fetchOhlcForId(id: string, since: string): Promise<OhlcBar[]> {
   return rows
 }
 
-function hasActual(row: Observation): boolean {
-  return row.data_quality !== 'NA' && row.actual != null
-}
-
-/** Latest as_of. On a tie, keep a row that has a value over an NA snapshot. */
-function dedupeObservations(rows: Observation[]): Observation[] {
-  const best = new Map<string, Observation>()
-  for (const row of rows) {
-    const prev = best.get(row.indicator_id)
-    if (!prev) {
-      best.set(row.indicator_id, row)
-      continue
-    }
-    const newerDate = row.as_of > prev.as_of
-    const sameDate = row.as_of === prev.as_of
-    const presentWins = sameDate && hasActual(row) && !hasActual(prev)
-    const higherId =
-      sameDate && hasActual(row) === hasActual(prev) && (row.id ?? 0) > (prev.id ?? 0)
-    if (newerDate || presentWins || higherId) best.set(row.indicator_id, row)
-  }
-  return [...best.values()]
-}
-
 export interface DashboardState {
   loading: boolean
   error: string | null
   connected: boolean
   indicators: Indicator[]
   indicatorCount: number
-  metaList: ReportMeta[]
-  activeMeta: ReportMeta | null
-  notes: ReportNote[]
-  events: EventFeedback[]
   observations: Observation[]
   series: SeriesPoint[]
-  /** Flattened OHLC cache (all lazily loaded ids). */
-  ohlc: OhlcBar[]
   ohlcById: Record<string, OhlcBar[]>
   ohlcLoadingId: string | null
   ensureOhlc: (indicatorId: string) => Promise<void>
   availableSeriesIds: string[]
-  /** Locked to 1w — the macro page only shows 近一周 content. */
-  windowLabel: WindowLabel
+  /** Latest business date present in observations or loaded series. */
+  latestDataDate: string | null
+  /** Latest observation write time (sync freshness, not business date). */
+  lastSyncedAt: string | null
   reportDate: string | null
-  setReportDate: (d: string | null) => void
   rangeDays: number
   setRangeDays: (n: number) => void
+  /** True only when at least one dashboard macro series has history older than 10 years. */
+  hasTenYearData: boolean
   enabledSeries: string[]
   setEnabledSeries: (ids: string[]) => void
   toggleSeries: (id: string) => void
   activePresetId: string | null
   setActivePresetId: (id: string | null) => void
-  applySeriesPreset: (presetId: string, ids: string[]) => void
-  selectedNoteId: string | null
-  setSelectedNoteId: (id: string | null) => void
+  applySeriesPreset: (presetId: string | null, ids: string[]) => void
   focusedIndicatorId: string | null
   setFocusedIndicatorId: (id: string | null) => void
   refresh: () => void
@@ -177,41 +133,37 @@ export function useDashboardData(): DashboardState {
   const [error, setError] = useState<string | null>(null)
   const [indicators, setIndicators] = useState<Indicator[]>([])
   const [metaList, setMetaList] = useState<ReportMeta[]>([])
-  const [notes, setNotes] = useState<ReportNote[]>([])
-  const [events, setEvents] = useState<EventFeedback[]>([])
   const [observations, setObservations] = useState<Observation[]>([])
   const [series, setSeries] = useState<SeriesPoint[]>([])
   const [ohlcById, setOhlcById] = useState<Record<string, OhlcBar[]>>({})
   const [ohlcLoadingId, setOhlcLoadingId] = useState<string | null>(null)
   // FE locked to 近一周; DB may still retain 2_4w rows — do not delete them.
   const windowLabel: WindowLabel = '1w'
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null)
   const [reportDate, setReportDate] = useState<string | null>(null)
   const [rangeDays, setRangeDays] = useState(365)
+  const [hasTenYearData, setHasTenYearData] = useState(false)
   const [enabledSeries, setEnabledSeries] = useState<string[]>([...DEFAULT_SERIES_IDS])
   const [activePresetId, setActivePresetId] = useState<string | null>(null)
-  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null)
   const [focusedIndicatorId, setFocusedIndicatorId] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
 
   const seriesPresentRef = useRef(false)
   const ohlcInflight = useRef<Map<string, Promise<void>>>(new Map())
+  // Ids whose lazy OHLC fetch failed: cached [] still renders the line fallback,
+  // but a re-open of the modal should retry instead of being stuck on the empty cache.
+  const ohlcFailed = useRef<Set<string>>(new Set())
   const ohlcByIdRef = useRef(ohlcById)
   ohlcByIdRef.current = ohlcById
 
   const refresh = useCallback(() => setTick((t) => t + 1), [])
 
-  // enabledSeries key for deps (stable string)
-  const enabledKey = useMemo(
-    () => [...enabledSeries].sort().join(','),
-    [enabledSeries],
-  )
-
-  // ——— Effect A: meta / notes / observations / indicators / events ———
+  // ——— Effect A: indicators / report meta / observations ———
   // Reloads when reportDate or tick change. Does NOT touch series/OHLC.
   useEffect(() => {
     let cancelled = false
 
-    async function loadMetaNotesObs() {
+    async function loadMetaObs() {
       if (!supabaseConfigured) {
         setError('未配置 VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY')
         setLoading(false)
@@ -224,7 +176,7 @@ export function useDashboardData(): DashboardState {
       setError(null)
 
       try {
-        const [indRes, metaRes, eventsRes] = await Promise.all([
+        const [indRes, metaRes, latestDataRes] = await Promise.all([
           supabase.from('indicators').select('*').order('id'),
           supabase
             .from('report_meta')
@@ -232,52 +184,43 @@ export function useDashboardData(): DashboardState {
             .order('report_date', { ascending: false })
             .limit(60),
           supabase
-            .from('events_feedback')
-            .select('*')
-            .order('as_of', { ascending: false })
-            .limit(100),
+            .from('observations')
+            .select('updated_at')
+            .not('updated_at', 'is', null)
+            .order('updated_at', { ascending: false })
+            .limit(1),
         ])
 
         if (indRes.error) throw indRes.error
         if (metaRes.error) throw metaRes.error
-        if (eventsRes.error) throw eventsRes.error
+        if (latestDataRes.error) throw latestDataRes.error
         if (cancelled) return
 
         const inds = (indRes.data ?? []) as Indicator[]
         const metas = (metaRes.data ?? []) as ReportMeta[]
         setIndicators(inds)
         setMetaList(metas)
-        setEvents((eventsRes.data ?? []) as EventFeedback[])
+        setLastSyncedAt(
+          ((latestDataRes.data?.[0] as { updated_at?: string } | undefined)?.updated_at) ?? null,
+        )
 
         const preferred =
           metas.find((m) => m.window_label === windowLabel) ?? metas[0] ?? null
         const nextDate = reportDate ?? preferred?.report_date ?? null
         if (!reportDate && nextDate) setReportDate(nextDate)
 
-        const dateForNotes = nextDate
-        if (dateForNotes) {
-          const [notesRes, obsRes] = await Promise.all([
-            supabase
-              .from('report_notes')
-              .select('*')
-              .eq('report_date', dateForNotes)
-              .order('sort_order', { ascending: true }),
-            supabase
-              .from('observations')
-              .select('*')
-              .order('as_of', { ascending: false })
-              .limit(500),
-          ])
-          if (notesRes.error) throw notesRes.error
+        if (nextDate) {
+          const obsRes = await supabase
+            .from('observations')
+            .select('*')
+            // Newest sync first so every indicator's latest row stays inside
+            // the 500-row window; reference_period breaks ties for the date.
+            .order('as_of', { ascending: false })
+            .order('reference_period', { ascending: false, nullsFirst: false })
+            .limit(500)
           if (obsRes.error) throw obsRes.error
-          if (!cancelled) {
-            setNotes((notesRes.data ?? []) as ReportNote[])
-            setObservations(
-              dedupeObservations((obsRes.data ?? []) as Observation[]),
-            )
-          }
+          if (!cancelled) setObservations((obsRes.data ?? []) as Observation[])
         } else {
-          setNotes([])
           setObservations([])
         }
       } catch (e) {
@@ -285,11 +228,11 @@ export function useDashboardData(): DashboardState {
           setError(e instanceof Error ? e.message : String(e))
         }
       }
-      // Cold-start loading is cleared by the series effect; soft notes/obs
+      // Cold-start loading is cleared by the series effect; soft obs
       // refresh never blanked the UI.
     }
 
-    void loadMetaNotesObs()
+    void loadMetaObs()
     return () => {
       cancelled = true
     }
@@ -298,7 +241,8 @@ export function useDashboardData(): DashboardState {
 
   // ——— Effect B: series_1y ———
   // ETF prices are merged on the market page from etf_prices. Ratio pairs are not loaded.
-  // Reloads when rangeDays / tick / enabled series change — NOT windowLabel.
+  // Reloads when rangeDays or tick change. Toggling a series is a pure render
+  // filter (every drawable id is already fetched), so enabledSeries is not a dep.
   useEffect(() => {
     let cancelled = false
 
@@ -312,16 +256,8 @@ export function useDashboardData(): DashboardState {
         const since = daysAgoIso(rangeDays)
         // Pilots + defaults + current enables + all preset members (keeps toggles/presets populated
         // without a full-table series_1y scan). Parallel per-id paging.
-        const presetIds = SERIES_PRESETS.flatMap((p) => p.ids)
-        const neededIds = [
-          ...new Set<string>([
-            ...SPARKLINE_PILOT_IDS,
-            ...DEFAULT_SERIES_IDS,
-            ...enabledSeries,
-            ...presetIds,
-          ]),
-        ].filter((id) => !ETF_TICKER_SET.has(id))
-        const seriesRows = await fetchSeriesForIds(neededIds, since)
+        const byId = await fetchSeriesByIds(collectDashboardSeriesIds(), since)
+        const seriesRows = [...byId.values()].flat()
         if (cancelled) return
         setSeries(seriesRows)
         seriesPresentRef.current = seriesRows.length > 0
@@ -338,8 +274,38 @@ export function useDashboardData(): DashboardState {
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tick, rangeDays, enabledKey])
+  }, [tick, rangeDays])
+
+  // ——— Probe 10Y availability ———
+  // Only expose the 10Y range when the database truly has older macro history.
+  // Any failure keeps the legacy range set (no placeholder, no layout change).
+  useEffect(() => {
+    let cancelled = false
+
+    async function probeTenYearData() {
+      if (!supabaseConfigured) return
+      try {
+        const ids = collectDashboardSeriesIds()
+        if (!ids.length) return
+        const { data, error: probeError } = await supabase
+          .from('series_1y')
+          .select('indicator_id')
+          .in('indicator_id', ids)
+          .lt('date', daysAgoIso(TEN_YEAR_RANGE_DAYS))
+          .limit(1)
+
+        if (cancelled) return
+        setHasTenYearData(!probeError && (data?.length ?? 0) > 0)
+      } catch {
+        if (!cancelled) setHasTenYearData(false)
+      }
+    }
+
+    void probeTenYearData()
+    return () => {
+      cancelled = true
+    }
+  }, [tick])
 
   // ——— Lazy OHLC: fetch on demand, cache by id ———
   const ensureOhlc = useCallback(async (indicatorId: string) => {
@@ -351,7 +317,7 @@ export function useDashboardData(): DashboardState {
       )
       return
     }
-    if (ohlcByIdRef.current[indicatorId]) return
+    if (ohlcByIdRef.current[indicatorId] && !ohlcFailed.current.has(indicatorId)) return
 
     const existing = ohlcInflight.current.get(indicatorId)
     if (existing) {
@@ -364,9 +330,11 @@ export function useDashboardData(): DashboardState {
       try {
         const since = daysAgoIso(365 * 5 + 30)
         const rows = await fetchOhlcForId(indicatorId, since)
+        ohlcFailed.current.delete(indicatorId)
         setOhlcById((prev) => ({ ...prev, [indicatorId]: rows }))
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
+        ohlcFailed.current.add(indicatorId)
         setOhlcById((prev) => ({ ...prev, [indicatorId]: [] }))
       } finally {
         setOhlcLoadingId((cur) => (cur === indicatorId ? null : cur))
@@ -378,10 +346,17 @@ export function useDashboardData(): DashboardState {
     await job
   }, [])
 
-  const ohlc = useMemo(
-    () => Object.values(ohlcById).flat(),
-    [ohlcById],
-  )
+  const latestDataDate = useMemo(() => {
+    let max = ''
+    for (const row of observations) {
+      const date = observationDataDate(row)
+      if (date > max) max = date
+    }
+    for (const point of series) {
+      if (point.date > max) max = point.date
+    }
+    return max || null
+  }, [observations, series])
 
   const activeMeta = useMemo(() => {
     const oneWeek = metaList.filter((m) => m.window_label === windowLabel)
@@ -402,13 +377,12 @@ export function useDashboardData(): DashboardState {
   }, [series])
 
   const toggleSeries = useCallback((id: string) => {
-    setActivePresetId(null)
     setEnabledSeries((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     )
   }, [])
 
-  const applySeriesPreset = useCallback((presetId: string, ids: string[]) => {
+  const applySeriesPreset = useCallback((presetId: string | null, ids: string[]) => {
     setActivePresetId(presetId)
     setEnabledSeries(ids)
   }, [])
@@ -419,30 +393,24 @@ export function useDashboardData(): DashboardState {
     connected: supabaseConfigured && !error,
     indicators,
     indicatorCount: indicators.length,
-    metaList,
-    activeMeta,
-    notes,
-    events,
     observations,
     series,
-    ohlc,
     ohlcById,
     ohlcLoadingId,
     ensureOhlc,
     availableSeriesIds,
-    windowLabel,
+    latestDataDate,
+    lastSyncedAt,
     reportDate: reportDate ?? activeMeta?.report_date ?? null,
-    setReportDate,
     rangeDays,
     setRangeDays,
+    hasTenYearData,
     enabledSeries,
     setEnabledSeries,
     toggleSeries,
     activePresetId,
     setActivePresetId,
     applySeriesPreset,
-    selectedNoteId,
-    setSelectedNoteId,
     focusedIndicatorId,
     setFocusedIndicatorId,
     refresh,

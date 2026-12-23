@@ -26,6 +26,7 @@ export function MacroPage({ d, onFocusIndicator }: Props) {
         ohlcById={d.ohlcById}
         ohlcLoadingId={d.ohlcLoadingId}
         ensureOhlc={d.ensureOhlc}
+        latestDataDate={d.latestDataDate}
         reportDate={d.reportDate}
         loading={d.loading}
         focusedId={d.focusedIndicatorId}

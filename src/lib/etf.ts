@@ -11,7 +11,7 @@ export interface EtfCatalogEntry {
   sort_order: number
 }
 
-/** 31-ticker board catalog. A close is shown only when etf_prices already has one. */
+/** 36-ticker board catalog. A close is shown only when etf_prices already has one. */
 export const ETF_CATALOG: EtfCatalogEntry[] = [
   { ticker: 'SPY', name: 'SPDR S&P 500 ETF', group_id: 'broad', issuer: 'SSGA', sort_order: 10 },
   { ticker: 'RSP', name: 'Invesco S&P 500 Equal Weight', group_id: 'broad', issuer: 'Invesco', sort_order: 20 },
@@ -28,12 +28,14 @@ export const ETF_CATALOG: EtfCatalogEntry[] = [
   { ticker: 'XLY', name: 'Consumer Discretionary Select Sector SPDR', group_id: 'sector', issuer: 'SSGA', sort_order: 116 },
   { ticker: 'XLC', name: 'Communication Services Select Sector SPDR', group_id: 'sector', issuer: 'SSGA', sort_order: 117 },
   { ticker: 'XLB', name: 'Materials Select Sector SPDR', group_id: 'sector', issuer: 'SSGA', sort_order: 118 },
+  { ticker: 'XLRE', name: 'Real Estate Select Sector SPDR', group_id: 'sector', issuer: 'SSGA', sort_order: 119 },
   { ticker: 'HYG', name: 'iShares iBoxx High Yield Corporate', group_id: 'credit_rates', issuer: 'iShares', sort_order: 120 },
   { ticker: 'LQD', name: 'iShares iBoxx Investment Grade Corporate', group_id: 'credit_rates', issuer: 'iShares', sort_order: 130 },
   { ticker: 'TLT', name: 'iShares 20+ Year Treasury Bond', group_id: 'credit_rates', issuer: 'iShares', sort_order: 140 },
   { ticker: 'SGOV', name: 'iShares 0-3 Month Treasury Bond ETF', group_id: 'credit_rates', issuer: 'iShares', sort_order: 145 },
   { ticker: 'SCHD', name: 'Schwab US Dividend Equity ETF', group_id: 'style_theme', issuer: 'Schwab', sort_order: 160 },
   { ticker: 'MTUM', name: 'iShares MSCI USA Momentum Factor ETF', group_id: 'style_theme', issuer: 'iShares', sort_order: 170 },
+  { ticker: 'VLUE', name: 'iShares MSCI USA Value Factor ETF', group_id: 'style_theme', issuer: 'iShares', sort_order: 175 },
   { ticker: 'QUAL', name: 'iShares MSCI USA Quality Factor ETF', group_id: 'style_theme', issuer: 'iShares', sort_order: 180 },
   { ticker: 'ARKK', name: 'ARK Innovation ETF', group_id: 'style_theme', issuer: 'ARK', sort_order: 190 },
   { ticker: 'VPU', name: 'Vanguard Utilities ETF', group_id: 'style_theme', issuer: 'Vanguard', sort_order: 200 },
@@ -44,6 +46,9 @@ export const ETF_CATALOG: EtfCatalogEntry[] = [
   { ticker: 'IGV', name: 'iShares Expanded Tech-Software Sector ETF', group_id: 'style_theme', issuer: 'iShares', sort_order: 250 },
   { ticker: 'VGT', name: 'Vanguard Information Technology ETF', group_id: 'style_theme', issuer: 'Vanguard', sort_order: 260 },
   { ticker: 'MAGS', name: 'Roundhill Magnificent Seven ETF', group_id: 'style_theme', issuer: 'Roundhill', sort_order: 270 },
+  { ticker: 'DBMF', name: 'iMGP DBi Managed Futures Strategy ETF', group_id: 'style_theme', issuer: 'iMGP', sort_order: 280 },
+  { ticker: 'KMLM', name: 'KraneShares Mount Lucas Managed Futures Index ETF', group_id: 'style_theme', issuer: 'KraneShares', sort_order: 290 },
+  { ticker: 'DBC', name: 'Invesco DB Commodity Index Tracking Fund', group_id: 'style_theme', issuer: 'Invesco', sort_order: 300 },
 ]
 
 export const ETF_GROUP_ORDER: { id: EtfGroupId; label: string }[] = [
@@ -233,12 +238,19 @@ async function fetchTickerPrices(ticker: string, since: string): Promise<EtfPric
   return rows
 }
 
-export async function fetchEtfPrices(since: string): Promise<EtfPriceBar[]> {
+export async function fetchEtfPricesFor(
+  tickers: readonly string[],
+  since: string,
+): Promise<EtfPriceBar[]> {
   if (!supabaseConfigured) return []
   const chunks = await Promise.all(
-    ETF_CATALOG.map((entry) => fetchTickerPrices(entry.ticker, since)),
+    [...new Set(tickers)].map((ticker) => fetchTickerPrices(ticker, since)),
   )
   return chunks.flat()
+}
+
+export async function fetchEtfPrices(since: string): Promise<EtfPriceBar[]> {
+  return fetchEtfPricesFor(ETF_CATALOG.map((entry) => entry.ticker), since)
 }
 
 export function priceLevel(bar: EtfPriceBar): number | null {
@@ -291,3 +303,5 @@ export function latestObservation(ticker: string, bars: EtfPriceBar[]): Observat
     updated_at: null,
   }
 }
+
+

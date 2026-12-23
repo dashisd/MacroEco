@@ -1,4 +1,4 @@
-import { EMERGING_MARKET_IDS } from '../types/database'
+import { EMERGING_MARKET_IDS, type Indicator } from '../types/database'
 import { ETF_CATALOG, ETF_GROUP_ORDER, type EtfGroupId } from './etf'
 
 const ETF_GROUP_PRESET_IDS: Record<EtfGroupId, string> = {
@@ -71,6 +71,68 @@ export const SERIES_PRESETS: { id: string; label: string; ids: string[] }[] = [
     ids: [], // special: use all available
   },
 ]
+
+/** Which indicator.category values belong to each macro preset. */
+const PRESET_CATEGORY_MATCH: Record<string, string[]> = {
+  rates: ['rates'],
+  bei: ['inflation'],
+  pce_cpi: ['inflation'],
+  vol: ['volatility', 'vol'],
+  credit: ['credit'],
+  liquidity: ['liquidity'],
+  market: ['market', 'commodity'],
+}
+
+/** ETF presets map back to the catalog group they represent. */
+const ETF_PRESET_TO_GROUP: Record<string, EtfGroupId> = {
+  etf_broad: 'broad',
+  etf_sector: 'sector',
+  etf_credit: 'credit_rates',
+  etf_style: 'style_theme',
+}
+
+/**
+ * Resolve every available series that belongs to a category. Used by a
+ * category button's second click to clear that whole category.
+ * Combines catalog metadata with the curated preset so newly ingested
+ * indicators sharing the same category are picked up automatically.
+ * The result keeps `availableIds` order and only contains usable series.
+ */
+export function selectCategorySeriesIds(
+  presetId: string,
+  availableIds: string[],
+  indicators: Pick<Indicator, 'id' | 'category'>[],
+): string[] {
+  if (presetId === 'all') return [...availableIds]
+
+  const preset = SERIES_PRESETS.find((p) => p.id === presetId)
+  const available = new Set(availableIds)
+  const selected = new Set<string>()
+
+  const groupId = ETF_PRESET_TO_GROUP[presetId]
+  if (groupId) {
+    for (const entry of ETF_CATALOG) {
+      if (entry.group_id === groupId && available.has(entry.ticker)) selected.add(entry.ticker)
+    }
+  }
+
+  const categories = PRESET_CATEGORY_MATCH[presetId]
+  if (categories) {
+    const wanted = new Set(categories)
+    for (const indicator of indicators) {
+      if (indicator.category && wanted.has(indicator.category) && available.has(indicator.id)) {
+        selected.add(indicator.id)
+      }
+    }
+  }
+
+  // Keep curated ids even when indicator metadata is missing or stale.
+  for (const id of preset?.ids ?? []) {
+    if (available.has(id)) selected.add(id)
+  }
+
+  return availableIds.filter((id) => selected.has(id))
+}
 
 /** Home-chart categories. ETF group buttons select single-ticker prices. */
 export const MACRO_TOGGLE_PRESET_IDS = [
@@ -267,36 +329,3 @@ export const MARKET_ONLY_MACRO_IDS = [
 /** Latest-readings groups shown on 宏观数据. */
 export const MACRO_PAGE_GROUP_IDS = ['rates', 'inflation', 'labor', 'fed', 'credit'] as const
 
-/** Parse leading 【类别】 tag from note text. */
-export function parseCategoryTag(text: string): { tag: string | null; body: string } {
-  const m = text.match(/^【([^】]+)】\s*/)
-  if (!m) return { tag: null, body: text }
-  return { tag: m[1], body: text.slice(m[0].length) }
-}
-
-/** Preferred order for note category tags when grouping marginal notes. */
-export const NOTE_TAG_ORDER = [
-  '摘要',
-  '混合反馈',
-  'Fed&流动性',
-  'Fed',
-  '国债',
-  '国债利差',
-  'PCE',
-  'CPI',
-  '核心 CPI',
-  '就业',
-  '失业率',
-  '政治→风险',
-  '波动',
-  '市场结构',
-  '市场',
-  'VIXEQ',
-  'DSPX',
-  '增长辅助',
-  'QRA',
-  '流动性',
-  '信用',
-  '缺口',
-  '待发日历',
-]

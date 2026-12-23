@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import ReactECharts from 'echarts-for-react'
+import { ThemedChart } from './ThemedChart'
 import type { EChartsOption } from 'echarts'
 import type { OhlcBar, SeriesPoint } from '../types/database'
 
@@ -347,7 +347,7 @@ export function SeriesDetailModal({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0d1526] shadow-2xl shadow-cyan-950/40"
+        className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[var(--panel-solid)] shadow-2xl shadow-cyan-950/40"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-800 px-4 py-3 sm:px-5">
@@ -441,7 +441,7 @@ export function SeriesDetailModal({
               该区间暂无数据
             </div>
           ) : (
-            <ReactECharts
+            <ThemedChart
               option={option}
               style={{ height: 360, width: '100%' }}
               notMerge

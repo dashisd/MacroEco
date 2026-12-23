@@ -1,40 +1,31 @@
-import type { ReportMeta } from '../types/database'
-import { formatDateOnly, formatShanghai } from '../lib/format'
+import { formatShanghai } from '../lib/format'
+import { useTheme } from '../lib/theme'
 
 interface Props {
   title: string
-  meta: ReportMeta | null
-  metaList: ReportMeta[]
-  reportDate: string | null
   indicatorCount: number
   statusDetail?: string | null
   loading: boolean
   connected: boolean
   error: string | null
-  onReportDateChange: (d: string | null) => void
-  onRefresh: () => void
-  /** Report page uses its own date list, so hide the dashboard report-date selector. */
-  showReportDate?: boolean
+  /** Latest business date present in the database; shown as 数据截至. */
+  latestDataDate: string | null
+  /** Freshest observation write time; shown as 最近同步. */
+  lastSyncedAt: string | null
   badge?: string
 }
 
 export function TopBar({
   title,
-  meta,
-  metaList,
-  reportDate,
   indicatorCount,
   statusDetail,
   loading,
   connected,
   error,
-  onReportDateChange,
-  onRefresh,
-  showReportDate = true,
+  latestDataDate,
+  lastSyncedAt,
   badge = '近一周',
 }: Props) {
-  const dates = [...new Set(metaList.map((m) => m.report_date))].sort().reverse()
-
   return (
     <header>
       <div className="mx-auto flex max-w-[1600px] flex-col gap-3 px-4 py-3 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
@@ -47,47 +38,15 @@ export function TopBar({
               {badge}
             </span>
           </div>
-          {showReportDate ? (
-            <p className="mt-1 text-sm text-slate-400">
-              报告日{' '}
-              <span className="font-medium text-slate-200">
-                {formatDateOnly(reportDate ?? meta?.report_date)}
-              </span>
-              <span className="mx-2 text-slate-600">·</span>
-              数据截至{' '}
-              <span className="font-medium text-cyan-300/90">
-                {formatShanghai(meta?.updated_at)}
-              </span>
-            </p>
-          ) : null}
+          <p className="mt-1 text-sm text-slate-400">
+            数据截至{' '}
+            <span className="font-medium text-cyan-300/90">{latestDataDate ?? '—'}</span>
+            {' · '}最近同步{' '}
+            <span className="text-slate-500">{formatShanghai(lastSyncedAt)}</span>
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {showReportDate ? (
-            <select
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm text-slate-200 outline-none focus:ring-1 focus:ring-cyan-400/50"
-              value={reportDate ?? ''}
-              onChange={(e) => onReportDateChange(e.target.value || null)}
-              disabled={!dates.length}
-              aria-label="报告日"
-            >
-              {!dates.length && <option value="">暂无报告日</option>}
-              {dates.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-300 hover:border-slate-500 hover:text-white"
-          >
-            刷新
-          </button>
-
           <StatusChip
             loading={loading}
             connected={connected}
@@ -95,6 +54,7 @@ export function TopBar({
             indicatorCount={indicatorCount}
             statusDetail={statusDetail}
           />
+          <ThemeToggle />
         </div>
       </div>
     </header>
@@ -142,5 +102,41 @@ function StatusChip({
     <span className="rounded-full bg-amber-500/15 px-2.5 py-1 text-xs text-amber-300">
       未配置
     </span>
+  )
+}
+
+/** 白天 / 黑夜切换：浅色与深色两套底色。 */
+function ThemeToggle() {
+  const { theme, toggleTheme } = useTheme()
+  const isLight = theme === 'light'
+  const label = isLight ? '切换到深色模式' : '切换到浅色模式'
+  return (
+    <button
+      type="button"
+      onClick={toggleTheme}
+      title={label}
+      aria-label={label}
+      aria-pressed={isLight}
+      className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-700 bg-slate-900/60 text-slate-300 transition hover:border-slate-500 hover:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+    >
+      {isLight ? <MoonIcon /> : <SunIcon />}
+    </button>
+  )
+}
+
+function SunIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+    </svg>
+  )
+}
+
+function MoonIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    </svg>
   )
 }

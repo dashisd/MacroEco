@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { daysAgoIso } from '../lib/format'
 import { supabaseConfigured } from '../lib/supabase'
 import {
   ETF_GROUP_ORDER,
-  ETF_TICKERS,
-  etfPriceIndicators,
   fetchEtfPrices,
   fetchEtfUniverse,
   latestObservation,
@@ -15,7 +13,7 @@ import {
   type EtfPriceBar,
   type EtfUniverseRow,
 } from '../lib/etf'
-import type { Indicator, OhlcBar, Observation } from '../types/database'
+import type { OhlcBar, Observation } from '../types/database'
 
 export interface EtfCardModel {
   ticker: string
@@ -33,19 +31,18 @@ export interface EtfGroupModel {
 
 const PRICE_LOOKBACK_DAYS = 365 * 5 + 40
 
+/**
+ * ETF price/universe loader for the 市场追踪 page.
+ *
+ * The page consumes `groups`, `closeSeries`, `loadedTickers`, `loading` and
+ * `error` only — chart/toggle state lives in `useDashboardData`.
+ */
 export function useEtfData(active: boolean) {
   const [loading, setLoading] = useState(false)
   const [priceError, setPriceError] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
   const [universe, setUniverse] = useState<EtfUniverseRow[]>([])
   const [prices, setPrices] = useState<EtfPriceBar[]>([])
-  const [rangeDays, setRangeDays] = useState(365 * 5)
-  const [enabledSeries, setEnabledSeries] = useState<string[]>([])
-  const [activePresetId, setActivePresetId] = useState<string | null>(null)
-  const [focusedId, setFocusedId] = useState<string | null>(null)
-  const [tick, setTick] = useState(0)
-
-  const refresh = useCallback(() => setTick((n) => n + 1), [])
 
   useEffect(() => {
     if (!active) return
@@ -83,7 +80,7 @@ export function useEtfData(active: boolean) {
     return () => {
       cancelled = true
     }
-  }, [active, tick])
+  }, [active])
 
   const closeSeries = useMemo(() => pricesToSeries(prices), [prices])
   const ohlc = useMemo(() => pricesToOhlc(prices), [prices])
@@ -96,39 +93,32 @@ export function useEtfData(active: boolean) {
       list.push(bar)
       ohlcByTicker.set(bar.indicator_id, list)
     }
+    // One pass over prices builds the latest print for every ticker; calling
+    // latestObservation(ticker, prices) per card filtered the full price table
+    // once per card (O(cards × rows)).
+    const lastBarByTicker = new Map<string, EtfPriceBar>()
+    for (const bar of prices) {
+      if (bar.close == null && bar.adj_close == null) continue
+      const prev = lastBarByTicker.get(bar.ticker)
+      if (!prev || bar.trade_date >= prev.trade_date) lastBarByTicker.set(bar.ticker, bar)
+    }
     return ETF_GROUP_ORDER.map((group) => ({
       id: group.id,
       label: group.label,
       cards: names
         .filter((row) => row.group_id === group.id)
-        .map((row) => ({
-          ticker: row.ticker,
-          name: row.name,
-          groupId: row.group_id,
-          observation: latestObservation(row.ticker, prices),
-          ohlc: ohlcByTicker.get(row.ticker) ?? [],
-        })),
+        .map((row) => {
+          const last = lastBarByTicker.get(row.ticker)
+          return {
+            ticker: row.ticker,
+            name: row.name,
+            groupId: row.group_id,
+            observation: latestObservation(row.ticker, last ? [last] : []),
+            ohlc: ohlcByTicker.get(row.ticker) ?? [],
+          }
+        }),
     }))
   }, [universe, prices, ohlc])
-
-  const indicators = useMemo<Indicator[]>(() => etfPriceIndicators(), [])
-
-  const availableSeriesIds = [...ETF_TICKERS]
-
-  const chartSeries = useMemo(() => {
-    const since = daysAgoIso(rangeDays)
-    return closeSeries.filter((point) => point.date >= since)
-  }, [closeSeries, rangeDays])
-
-  const asOf = useMemo(() => {
-    let latest = ''
-    for (const bar of prices) {
-      if (bar.trade_date > latest && (bar.close != null || bar.adj_close != null)) {
-        latest = bar.trade_date
-      }
-    }
-    return latest || null
-  }, [prices])
 
   const loadedTickers = useMemo(() => {
     const ids = new Set<string>()
@@ -138,39 +128,11 @@ export function useEtfData(active: boolean) {
     return ids.size
   }, [prices])
 
-  const toggleSeries = useCallback((id: string) => {
-    setActivePresetId(null)
-    setEnabledSeries((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    )
-  }, [])
-
-  const applySeriesPreset = useCallback((presetId: string, ids: string[]) => {
-    setActivePresetId(presetId)
-    setEnabledSeries(ids)
-  }, [])
-
   return {
     loading: active && (!ready || loading),
     error: priceError,
-    connected: supabaseConfigured && !priceError,
     groups,
     closeSeries,
-    chartSeries,
-    indicators,
-    availableSeriesIds,
-    asOf,
     loadedTickers,
-    rangeDays,
-    setRangeDays,
-    enabledSeries,
-    setEnabledSeries,
-    toggleSeries,
-    activePresetId,
-    setActivePresetId,
-    applySeriesPreset,
-    focusedId,
-    setFocusedId,
-    refresh,
   }
 }

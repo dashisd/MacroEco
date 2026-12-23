@@ -29,8 +29,8 @@ export function Sidebar({ page }: { page: AppPage }) {
   return (
     <aside className="sticky top-0 hidden h-screen w-56 shrink-0 flex-col border-r border-slate-800/80 bg-slate-950/80 lg:flex lg:self-start">
       <div className="px-4 pb-3 pt-4">
-        <div className="text-sm font-semibold tracking-tight text-slate-50">美国宏观短期看板</div>
-        <div className="mt-0.5 text-[11px] text-slate-500">US Short-term Macro</div>
+        <div className="text-sm font-semibold tracking-tight text-slate-50">市场监测看板</div>
+        <div className="mt-0.5 text-[11px] text-slate-500">Market Monitor Dashboard</div>
       </div>
       <nav className="flex flex-col gap-1 px-2" aria-label="工作台">
         {APP_NAV.map((item) => (

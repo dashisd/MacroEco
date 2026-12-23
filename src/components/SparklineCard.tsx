@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
-import ReactECharts from 'echarts-for-react'
+import { ThemedChart } from './ThemedChart'
 import type { EChartsOption } from 'echarts'
 import type { Observation, SeriesPoint } from '../types/database'
+import { resolveLatestReading, seriesByIndicator } from '../lib/observations'
 
 interface Props {
   indicatorId: string
@@ -30,11 +31,14 @@ export function SparklineCard({
   onOpen,
   active,
 }: Props) {
+  // Rows for this indicator only; the grouping is shared by array identity so
+  // 40 cards do not each rescan the full series.
+  const rows = useMemo(() => {
+    const grouped = seriesByIndicator(series).get(indicatorId) ?? []
+    return grouped.slice().sort((a, b) => a.date.localeCompare(b.date))
+  }, [series, indicatorId])
+
   const points = useMemo(() => {
-    const rows = series
-      .filter((s) => s.indicator_id === indicatorId && s.value != null)
-      .slice()
-      .sort((a, b) => a.date.localeCompare(b.date))
     // Keep sparkline dense: last ~1 calendar year even if store holds 5Y
     if (!rows.length) return rows
     const lastDate = rows[rows.length - 1]!.date
@@ -42,11 +46,14 @@ export function SparklineCard({
     const cutoff = new Date(cutoffMs).toISOString().slice(0, 10)
     const sliced = rows.filter((r) => r.date >= cutoff)
     return sliced.length >= 2 ? sliced : rows.slice(-252)
-  }, [series, indicatorId])
+  }, [rows])
 
   const first = points[0]?.value ?? null
-  const last =
-    observation?.actual ?? points[points.length - 1]?.value ?? null
+  const reading = useMemo(
+    () => resolveLatestReading(observation, rows, indicatorId),
+    [observation, rows, indicatorId],
+  )
+  const last = reading.value
   const noPrint = last == null
   const changePct =
     first != null && last != null && first !== 0
@@ -131,7 +138,7 @@ export function SparklineCard({
 
       <div className="h-[56px] w-full">
         {points.length >= 2 ? (
-          <ReactECharts option={option} style={{ height: 56, width: '100%' }} opts={{ renderer: 'canvas' }} />
+          <ThemedChart option={option} style={{ height: 56, width: '100%' }} opts={{ renderer: 'canvas' }} />
         ) : (
           <div className="flex h-full items-center text-[11px] text-slate-600">暂无近一年序列</div>
         )}
@@ -145,7 +152,7 @@ export function SparklineCard({
           ) : null}
         </div>
         <div className="text-[10px] text-slate-600">
-          {observation ? observation.reference_period || observation.as_of : 'NA'}
+          {reading.date ?? 'NA'}
         </div>
       </div>
     </button>

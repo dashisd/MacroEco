@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import type { Indicator } from '../types/database'
 import { SERIES_COLORS, seriesDisplayName } from '../types/database'
-import { SERIES_PRESETS } from '../lib/categories'
+import { SERIES_PRESETS, selectCategorySeriesIds } from '../lib/categories'
 import { ETF_CATALOG } from '../lib/etf'
+import { TEN_YEAR_RANGE_DAYS } from '../lib/format'
 
 const ETF_CATALOG_NAME = new Map(ETF_CATALOG.map((entry) => [entry.ticker, entry.name]))
 
@@ -11,6 +12,8 @@ interface Props {
   enabledIds: string[]
   indicators: Indicator[]
   rangeDays: number
+  /** Only show the 10Y option when the database actually has older history. */
+  hasTenYearData: boolean
   focusedId: string | null
   activePresetId: string | null
   /** Limit which category buttons render. Defaults to every shared preset. */
@@ -18,22 +21,28 @@ interface Props {
   onToggle: (id: string) => void
   onRangeChange: (days: number) => void
   onFocus: (id: string | null) => void
-  onApplyPreset: (presetId: string, ids: string[]) => void
+  onApplyPreset: (presetId: string | null, ids: string[]) => void
 }
 
-const RANGES = [
+interface RangeOption {
+  days: number
+  label: string
+}
+
+const RANGES: RangeOption[] = [
   { days: 30, label: '1月' },
   { days: 90, label: '3月' },
   { days: 180, label: '6月' },
   { days: 365, label: '1年' },
   { days: 365 * 5, label: '5年' },
-] as const
+]
 
 export function SeriesToggles({
   availableIds,
   enabledIds,
   indicators,
   rangeDays,
+  hasTenYearData,
   focusedId,
   activePresetId,
   presetIds,
@@ -46,11 +55,30 @@ export function SeriesToggles({
   const nameOf = (id: string) =>
     seriesDisplayName(id, indicators.find((i) => i.id === id)?.name)
 
+  const ranges: RangeOption[] = hasTenYearData
+    ? [...RANGES, { days: TEN_YEAR_RANGE_DAYS, label: '10年' }]
+    : RANGES
+
   const presets = presetIds
     ? SERIES_PRESETS.filter((p) => presetIds.includes(p.id))
     : SERIES_PRESETS
 
-  const applyPreset = (presetId: string) => {
+  /** Every series the category button represents (what it selects/deselects). */
+  const categoryIds = (presetId: string): string[] => {
+    if (presetId === 'all') return [...availableIds]
+    return selectCategorySeriesIds(presetId, availableIds, indicators)
+  }
+
+  /**
+   * First click applies the category's curated preset. Clicking the same active
+   * category again clears every series in that category and keeps other picks.
+   */
+  const handleCategoryClick = (presetId: string) => {
+    if (activePresetId === presetId) {
+      const remove = new Set(categoryIds(presetId))
+      onApplyPreset(null, enabledIds.filter((id) => !remove.has(id)))
+      return
+    }
     if (presetId === 'all') {
       onApplyPreset('all', [...availableIds])
       return
@@ -66,7 +94,7 @@ export function SeriesToggles({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-medium text-slate-200">序列开关</h2>
         <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
-          {RANGES.map((r) => (
+          {ranges.map((r) => (
             <button
               key={r.days}
               type="button"
@@ -86,26 +114,25 @@ export function SeriesToggles({
       <div className="flex flex-wrap gap-1.5">
         <span className="mr-1 self-center text-[11px] text-slate-500">类别</span>
         {presets.map((p) => {
-          const count =
-            p.id === 'all'
-              ? availableIds.length
-              : p.ids.filter((id) => availableIds.includes(id)).length
+          const count = categoryIds(p.id).length
           const active = activePresetId === p.id
           return (
             <button
               key={p.id}
               type="button"
               disabled={count === 0 && p.id !== 'all'}
-              onClick={() => applyPreset(p.id)}
+              onClick={() => handleCategoryClick(p.id)}
               title={
                 count === 0
                   ? '该类别暂无序列数据'
-                  : `启用 ${count} 条可用序列`
+                  : active
+                    ? `再次单击取消该类别（${count} 条序列）`
+                    : `单击应用预设（${count} 条可用序列）`
               }
               className={`rounded-full border px-2.5 py-1 text-xs transition disabled:cursor-not-allowed disabled:opacity-40 ${
                 active
                   ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-100'
-                  : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500 hover:text-white'
+                  : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500 hover:text-slate-100'
               }`}
             >
               {p.label}
