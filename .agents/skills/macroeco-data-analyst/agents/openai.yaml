@@ -1,0 +1,4 @@
+interface:
+  display_name: "MacroEco 数据分析师"
+  short_description: "MacroEco 指标从需求到 Supabase 落库与前端渲染的全链路分析"
+  default_prompt: "Use $macroeco-data-analyst to add or change a macro indicator in MacroEco end to end."
